@@ -3,6 +3,18 @@
 All notable changes to this project are documented here. Format loosely
 follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [1.4.0] — 2026-07-16
+
+### Added
+- `-v`/`--version` prints the installed version.
+- `--base-url` is now validated as a well-formed `http://`/`https://` URL
+  before anything runs, instead of silently producing a garbage sitemap
+  on typos.
+- A stderr warning if a generated sitemap file exceeds sitemaps.org's
+  50MB-per-file limit (separate from the 50,000-URL `--chunk-size` cap;
+  a file can stay under the URL count and still be oversized if URLs or
+  hreflang alternate lists are unusually long).
+
 ## [1.3.0] — 2026-07-16
 
 ### Fixed
@@ -77,6 +89,7 @@ Initial release.
   Marketplace.
 - Zero-dependency test suite (`npm test`) and CI on Node 18/20/22.
 
+[1.4.0]: https://github.com/wonsukchoi/hreflang-forge/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/wonsukchoi/hreflang-forge/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/wonsukchoi/hreflang-forge/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/wonsukchoi/hreflang-forge/compare/v1.1.0...v1.2.0

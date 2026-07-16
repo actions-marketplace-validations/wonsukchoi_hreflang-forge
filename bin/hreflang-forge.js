@@ -30,6 +30,7 @@ function parseArgs(argv) {
     chunkSize: 50000,
     robotsTxt: null,
     help: false,
+    version: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -74,6 +75,10 @@ function parseArgs(argv) {
       case '--help':
         args.help = true;
         break;
+      case '-v':
+      case '--version':
+        args.version = true;
+        break;
       default:
         if (a.startsWith('--base-url=')) args.baseUrl = a.slice('--base-url='.length);
         else if (a.startsWith('--out=')) args.out = a.slice('--out='.length);
@@ -114,6 +119,7 @@ Options:
   --robots-txt [path]       Append/update a "Sitemap:" line in robots.txt
                              (default path: robots.txt, relative to --dir)
   -h, --help                Show this help
+  -v, --version             Show the installed version
 `);
 }
 
@@ -620,6 +626,19 @@ function chunkArray(arr, size) {
   return chunks;
 }
 
+// sitemaps.org caps each file at 50MB uncompressed, independent of the
+// 50,000-URL cap --chunk-size already enforces (a file can stay under the
+// URL count and still blow past the byte limit if URLs/alternates are long).
+const SITEMAP_MAX_BYTES = 52428800;
+
+function warnIfOversized(label, xml) {
+  const bytes = Buffer.byteLength(xml, 'utf8');
+  if (bytes > SITEMAP_MAX_BYTES) {
+    const mb = (bytes / 1024 / 1024).toFixed(1);
+    console.error(`Warning: ${label} is ${mb}MB, over the sitemaps.org 50MB-per-file limit — lower --chunk-size`);
+  }
+}
+
 function buildSitemapIndexXml(fileUrls) {
   const lines = [];
   lines.push('<?xml version="1.0" encoding="UTF-8"?>');
@@ -756,8 +775,25 @@ function main() {
     return;
   }
 
+  if (args.version) {
+    console.log(require('../package.json').version);
+    return;
+  }
+
   if (!args.baseUrl) {
     console.error('Error: --base-url is required (e.g. --base-url https://example.com)');
+    process.exit(1);
+  }
+
+  let baseUrlObj;
+  try {
+    baseUrlObj = new URL(args.baseUrl);
+  } catch {
+    console.error(`Error: --base-url "${args.baseUrl}" is not a valid URL (e.g. --base-url https://example.com)`);
+    process.exit(1);
+  }
+  if (baseUrlObj.protocol !== 'http:' && baseUrlObj.protocol !== 'https:') {
+    console.error(`Error: --base-url must use http:// or https://, got "${baseUrlObj.protocol}"`);
     process.exit(1);
   }
 
@@ -840,23 +876,30 @@ function main() {
     const chunkFiles = chunks.map((_, i) => `${outBase}-${i + 1}${outExt}`);
     console.error(`Chunking: ${entries.length} URLs > ${args.chunkSize}/file, writing ${chunks.length} files + a sitemap index`);
 
+    const chunkXmls = chunks.map((chunk, i) => {
+      const xml = buildSitemapXml(chunk, args.baseUrl, xmlOpts);
+      warnIfOversized(chunkFiles[i], xml);
+      return xml;
+    });
+
     if (args.dryRun) {
-      chunks.forEach((chunk, i) => {
+      chunkXmls.forEach((xml, i) => {
         console.log(`<!-- ${chunkFiles[i]} -->`);
-        console.log(buildSitemapXml(chunk, args.baseUrl, xmlOpts));
+        console.log(xml);
       });
       console.log(`<!-- ${path.basename(outPath)} (index) -->`);
       console.log(buildSitemapIndexXml(chunkFiles.map((f) => `${fileUrlBase}/${f}`)));
     } else {
       fs.mkdirSync(outDir, { recursive: true });
-      chunks.forEach((chunk, i) => {
-        fs.writeFileSync(path.join(outDir, chunkFiles[i]), buildSitemapXml(chunk, args.baseUrl, xmlOpts), 'utf8');
+      chunkXmls.forEach((xml, i) => {
+        fs.writeFileSync(path.join(outDir, chunkFiles[i]), xml, 'utf8');
       });
       fs.writeFileSync(outPath, buildSitemapIndexXml(chunkFiles.map((f) => `${fileUrlBase}/${f}`)), 'utf8');
       console.error(`Written ${chunks.length} sitemap file(s) + index to ${outPath}`);
     }
   } else {
     const xml = buildSitemapXml(entries, args.baseUrl, xmlOpts);
+    warnIfOversized(path.basename(outPath), xml);
     if (args.dryRun) {
       console.log(xml);
     } else {

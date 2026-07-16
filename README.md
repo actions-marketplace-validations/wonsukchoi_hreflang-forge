@@ -42,6 +42,7 @@ Writes to `public/sitemap.xml` by default.
 | `--chunk-size <n>` | Max URLs per sitemap file before splitting into a sitemap index (default: `50000`, the sitemaps.org limit) |
 | `--robots-txt [path]` | Append/update a `Sitemap:` line in robots.txt (default: `robots.txt` under `--dir`) — idempotent, replaces any existing line instead of duplicating |
 | `-h, --help` | Show help |
+| `-v, --version` | Show the installed version |
 
 ## What it detects
 
@@ -205,6 +206,12 @@ URLs are split across `<out-basename>-1.xml`, `-2.xml`, etc. written
 alongside it. Sitemap index entries assume the output directory is served at
 your site root (the default `public/` convention), so each chunk's URL is
 `<base-url>/<chunk-filename>`.
+
+sitemaps.org also caps each file at 50MB uncompressed, independent of the
+50,000-URL count — a file can stay under `--chunk-size` and still blow past
+the byte limit if URLs or hreflang alternate lists are unusually long. A
+warning is printed to stderr (not a hard error) if any generated file
+exceeds it; lower `--chunk-size` if you see one.
 
 ## Tests
 

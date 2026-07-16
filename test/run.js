@@ -297,6 +297,21 @@ test('--robots-txt writes a Sitemap line and is idempotent on re-run', () => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
+// ---------- --version ----------
+
+test('--version prints the installed version and exits 0, no --base-url needed', () => {
+  const pkgVersion = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version;
+  const { status, stdout } = run(['--version']);
+  assert.strictEqual(status, 0);
+  assert.strictEqual(stdout.trim(), pkgVersion);
+});
+
+test('-v is a shorthand for --version', () => {
+  const { status, stdout } = run(['-v']);
+  assert.strictEqual(status, 0);
+  assert.ok(/^\d+\.\d+\.\d+$/.test(stdout.trim()));
+});
+
 // ---------- CLI validation ----------
 
 test('errors without --base-url', () => {
@@ -321,6 +336,18 @@ test('errors when no app/pages directory found', () => {
   const { status, stderr } = run(['--dir', __dirname, '--base-url', 'https://example.com', '--dry-run']);
   assert.notStrictEqual(status, 0);
   assert.ok(/no "app" or "pages" directory found/.test(stderr));
+});
+
+test('errors on a malformed --base-url', () => {
+  const { status, stderr } = run(['--dir', path.join(FIXTURES, 'single'), '--base-url', 'not-a-url', '--dry-run']);
+  assert.notStrictEqual(status, 0);
+  assert.ok(/is not a valid URL/.test(stderr));
+});
+
+test('errors on a --base-url with a non-http(s) protocol', () => {
+  const { status, stderr } = run(['--dir', path.join(FIXTURES, 'single'), '--base-url', 'ftp://example.com', '--dry-run']);
+  assert.notStrictEqual(status, 0);
+  assert.ok(/must use http:\/\/ or https:\/\//.test(stderr));
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);
