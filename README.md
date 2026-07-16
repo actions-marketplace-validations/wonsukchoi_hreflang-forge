@@ -32,6 +32,7 @@ Writes to `public/sitemap.xml` by default.
 | `--lastmod` | Include `<lastmod>` per URL, from the page file's mtime |
 | `--changefreq <value>` | Include `<changefreq>` on every URL (`always\|hourly\|daily\|weekly\|monthly\|yearly\|never`) |
 | `--no-priority` | Omit `<priority>` (default: on, computed from route depth — home is `1.0`, each path segment subtracts `0.1`, floor `0.5`) |
+| `--params <file.json>` | Expand dynamic routes (`[slug]`, `[...slug]`, etc.) using values from a JSON file |
 | `-h, --help` | Show help |
 
 ## What it detects
@@ -61,12 +62,42 @@ default.
 
 ## Dynamic routes
 
-Routes with unresolved dynamic segments (`[slug]`, `[id]`, `[...slug]`, etc.)
-can't be expanded without a data source, so they're skipped — with a count
-reported to stderr. The `[locale]` segment itself doesn't count as dynamic;
-it's resolved from your locale list. For dynamic content pages (blog posts,
-products), generate their sitemap entries from your data layer separately
-and merge, or extend this script to read a static params file.
+Routes with dynamic segments (`[slug]`, `[id]`, `[...slug]`, etc.) need a
+data source to resolve. The `[locale]` segment itself doesn't count as
+dynamic — it's resolved from your locale list automatically.
+
+For anything else, pass `--params <file.json>` mapping each route's
+**content path template** (locale-agnostic — drop any `[locale]` segment) to
+an array of values:
+
+```json
+{
+  "/blog/[slug]": ["hello-world", "second-post"],
+  "/products/[category]/[id]": [
+    { "category": "shoes", "id": "123" },
+    { "category": "hats", "id": "456" }
+  ],
+  "/docs/[...slug]": [
+    "getting-started",
+    ["guides", "advanced", "auth"]
+  ]
+}
+```
+
+Rules:
+- A template with exactly one dynamic segment accepts a flat array of
+  strings.
+- A template with multiple dynamic segments needs an array of objects,
+  keyed by segment name (without brackets or the `...` prefix).
+- Catch-all segments (`[...slug]`) accept either a single string
+  (`"guides/advanced"`) or an array of path parts (`["guides", "advanced"]`).
+- Templates with no matching entry are skipped, with a count reported to
+  stderr.
+- Values are combined with locales automatically if i18n is detected — you
+  don't need to repeat entries per locale.
+
+Generate the params file from your CMS/data layer as a build step, or write
+it by hand for a small, mostly-static site.
 
 ## Example output
 

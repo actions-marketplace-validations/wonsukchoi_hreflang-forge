@@ -26,6 +26,7 @@ function parseArgs(argv) {
     priority: true,
     lastmod: false,
     changefreq: null,
+    params: null,
     help: false,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -55,6 +56,9 @@ function parseArgs(argv) {
       case '--changefreq':
         args.changefreq = argv[++i];
         break;
+      case '--params':
+        args.params = argv[++i];
+        break;
       case '-h':
       case '--help':
         args.help = true;
@@ -64,6 +68,7 @@ function parseArgs(argv) {
         else if (a.startsWith('--out=')) args.out = a.slice('--out='.length);
         else if (a.startsWith('--dir=')) args.dir = path.resolve(a.slice('--dir='.length));
         else if (a.startsWith('--changefreq=')) args.changefreq = a.slice('--changefreq='.length);
+        else if (a.startsWith('--params=')) args.params = a.slice('--params='.length);
     }
   }
   return args;
@@ -86,6 +91,8 @@ Options:
   --lastmod                 Include <lastmod> from each page file's mtime
   --changefreq <value>      Include <changefreq> on every URL (always|hourly|daily|weekly|monthly|yearly|never)
   --no-priority             Omit <priority> (default: on, computed from route depth)
+  --params <file.json>      JSON file mapping dynamic route templates to param values,
+                             used to expand [slug]-style routes (see README)
   -h, --help                Show this help
 `);
 }
@@ -401,6 +408,101 @@ function buildSitemapXml(entries, baseUrl, opts) {
   return lines.join('\n') + '\n';
 }
 
+// ---------- Dynamic route expansion ----------
+
+function loadParams(file) {
+  const p = path.resolve(file);
+  if (!fs.existsSync(p)) {
+    console.error(`Error: params file not found: ${p}`);
+    process.exit(1);
+  }
+  try {
+    return JSON.parse(fs.readFileSync(p, 'utf8'));
+  } catch (e) {
+    console.error(`Error: invalid JSON in params file "${p}": ${e.message}`);
+    process.exit(1);
+  }
+}
+
+function segmentName(seg) {
+  let s = seg;
+  while (s.startsWith('[') && s.endsWith(']')) s = s.slice(1, -1);
+  if (s.startsWith('...')) s = s.slice(3);
+  return s;
+}
+
+// contentSegments excludes any leading [locale] shell segment — templates are
+// keyed on the route's content path only, regardless of i18n strategy.
+function routeTemplate(contentSegments) {
+  return '/' + contentSegments.join('/');
+}
+
+function substituteSegments(segments, paramSet) {
+  const dynamicCount = segments.filter((s) => s.startsWith('[')).length;
+  return segments.map((seg) => {
+    if (!seg.startsWith('[')) return seg;
+    const name = segmentName(seg);
+    let value;
+    if (typeof paramSet === 'string' || Array.isArray(paramSet)) {
+      if (dynamicCount !== 1) {
+        throw new Error(`expected an object keyed by segment name (route has ${dynamicCount} dynamic segments)`);
+      }
+      value = paramSet;
+    } else {
+      value = paramSet[name];
+    }
+    if (value === undefined || value === null) {
+      throw new Error(`missing value for segment "${name}"`);
+    }
+    if (Array.isArray(value)) value = value.join('/');
+    return String(value).replace(/^\/+|\/+$/g, '');
+  });
+}
+
+// Expands routes with dynamic segments (other than a [locale] shell) using a
+// params map of { "/template/[with]/[segments]": [...values] }. Routes with
+// no matching template entry are dropped and counted as skipped.
+function expandDynamicRoutes(routes, i18n, params) {
+  const expanded = [];
+  let skipped = 0;
+
+  for (const route of routes) {
+    const isLocaleShell = i18n && route.segments[0] === '[locale]';
+    const contentSegments = isLocaleShell ? route.segments.slice(1) : route.segments;
+    const isDynamic = contentSegments.some((s) => s.startsWith('['));
+
+    if (!isDynamic) {
+      expanded.push(route);
+      continue;
+    }
+
+    const template = routeTemplate(contentSegments);
+    const paramSets = params && params[template];
+    if (!paramSets || !paramSets.length) {
+      skipped++;
+      continue;
+    }
+
+    for (const paramSet of paramSets) {
+      try {
+        const concreteContent = substituteSegments(contentSegments, paramSet);
+        const concreteSegments = isLocaleShell ? ['[locale]', ...concreteContent] : concreteContent;
+        const urlPath = '/' + concreteSegments.join('/');
+        expanded.push({
+          path: urlPath === '/' ? '/' : urlPath,
+          segments: concreteSegments,
+          dynamic: false,
+          filePath: route.filePath,
+        });
+      } catch (e) {
+        console.error(`Warning: skipping a params entry for ${template}: ${e.message}`);
+      }
+    }
+  }
+
+  return { routes: expanded, skipped };
+}
+
 // ---------- Main ----------
 
 function main() {
@@ -444,13 +546,10 @@ function main() {
   });
 
   const i18n = detectLocales(args.dir);
+  const params = args.params ? loadParams(args.params) : null;
 
-  const staticRoutes = routes.filter((r) => {
-    const isLocaleShell = i18n && r.segments[0] === '[locale]';
-    const dynamicSegments = isLocaleShell ? r.segments.slice(1) : r.segments;
-    return !dynamicSegments.some((s) => s.startsWith('['));
-  });
-  skippedDynamic = routes.length - staticRoutes.length;
+  const { routes: staticRoutes, skipped } = expandDynamicRoutes(routes, i18n, params);
+  skippedDynamic = skipped;
 
   const entries = buildUrlEntries(staticRoutes, i18n, { defaultLocalePrefix: args.defaultLocalePrefix });
 
@@ -461,7 +560,7 @@ function main() {
   });
 
   console.error(`Router(s): ${routerDirs.map((r) => r.type).join(', ')}`);
-  console.error(`Routes found: ${routes.length} (static: ${staticRoutes.length}, dynamic skipped: ${skippedDynamic})`);
+  console.error(`Route templates found: ${routes.length} (resolved to ${staticRoutes.length} URLs, ${skippedDynamic} dynamic template(s) skipped)`);
   console.error(i18n ? `Locales: ${i18n.locales.join(', ')} (from ${i18n.source})` : 'Locales: none detected (single-language sitemap)');
   console.error(`URLs generated: ${entries.length}`);
 
