@@ -6,6 +6,9 @@
   "bin": {
     "hreflang-forge": "bin/hreflang-forge.js"
   },
+  "scripts": {
+    "test": "node test/run.js"
+  },
   "engines": {
     "node": ">=14"
   },

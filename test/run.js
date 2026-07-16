@@ -1,0 +1,186 @@
+#!/usr/bin/env node
+'use strict';
+
+const assert = require('assert');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const CLI = path.join(__dirname, '..', 'bin', 'hreflang-forge.js');
+const FIXTURES = path.join(__dirname, 'fixtures');
+
+let pass = 0;
+let fail = 0;
+
+function test(name, fn) {
+  try {
+    fn();
+    pass++;
+    console.log(`ok - ${name}`);
+  } catch (e) {
+    fail++;
+    console.error(`not ok - ${name}`);
+    console.error(`  ${e.message}`);
+  }
+}
+
+function run(args) {
+  const result = spawnSync('node', [CLI, ...args], { encoding: 'utf8' });
+  return { stdout: result.stdout, stderr: result.stderr, status: result.status };
+}
+
+function locCount(xml, needle) {
+  const re = new RegExp(`<loc>${escapeRe(needle)}</loc>`);
+  return re.test(xml);
+}
+
+function escapeRe(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// ---------- App Router + [locale] segment ----------
+
+test('app router: locale-prefixed URLs generated for static routes', () => {
+  const { stdout } = run(['--dir', path.join(FIXTURES, 'app-locale'), '--base-url', 'https://example.com', '--dry-run']);
+  for (const p of ['https://example.com/en', 'https://example.com/ko', 'https://example.com/ja',
+                    'https://example.com/en/about', 'https://example.com/ko/about', 'https://example.com/ja/about']) {
+    assert.ok(locCount(stdout, p), `expected ${p} in output`);
+  }
+});
+
+test('app router: dynamic [slug] route skipped without --params', () => {
+  const { stdout, stderr } = run(['--dir', path.join(FIXTURES, 'app-locale'), '--base-url', 'https://example.com', '--dry-run']);
+  assert.ok(!stdout.includes('/blog/'), 'blog route should not appear without params');
+  assert.ok(/1 dynamic template\(s\) skipped/.test(stderr), 'stderr should report 1 skipped template');
+});
+
+test('app router: hreflang alternates + x-default present', () => {
+  const { stdout } = run(['--dir', path.join(FIXTURES, 'app-locale'), '--base-url', 'https://example.com', '--dry-run']);
+  assert.ok(stdout.includes('hreflang="ko" href="https://example.com/ko/about"'));
+  assert.ok(stdout.includes('hreflang="x-default" href="https://example.com/en/about"'));
+});
+
+test('app router: --params expands [locale]/blog/[slug] per locale', () => {
+  const { stdout, stderr } = run([
+    '--dir', path.join(FIXTURES, 'app-locale'),
+    '--base-url', 'https://example.com',
+    '--dry-run',
+    '--params', path.join(FIXTURES, 'app-locale', 'params.json'),
+  ]);
+  assert.ok(/0 dynamic template\(s\) skipped/.test(stderr));
+  for (const locale of ['en', 'ko', 'ja']) {
+    for (const slug of ['hello-world', 'second-post']) {
+      const url = `https://example.com/${locale}/blog/${slug}`;
+      assert.ok(locCount(stdout, url), `expected ${url} in output`);
+    }
+  }
+});
+
+test('app router: priority reflects route depth', () => {
+  const { stdout } = run(['--dir', path.join(FIXTURES, 'app-locale'), '--base-url', 'https://example.com', '--dry-run']);
+  const homeBlock = stdout.split('<url>').find((b) => b.includes('<loc>https://example.com/en</loc>'));
+  const aboutBlock = stdout.split('<url>').find((b) => b.includes('<loc>https://example.com/en/about</loc>'));
+  assert.ok(homeBlock.includes('<priority>1.0</priority>'), 'home should be priority 1.0');
+  assert.ok(aboutBlock.includes('<priority>0.9</priority>'), 'about should be priority 0.9');
+});
+
+// ---------- Pages Router + legacy next.config i18n ----------
+
+test('pages router: default locale unprefixed, other locale prefixed', () => {
+  const { stdout } = run(['--dir', path.join(FIXTURES, 'pages-i18n'), '--base-url', 'https://example.com', '--dry-run']);
+  assert.ok(locCount(stdout, 'https://example.com/about'));
+  assert.ok(locCount(stdout, 'https://example.com/fr/about'));
+  assert.ok(locCount(stdout, 'https://example.com/'));
+  assert.ok(locCount(stdout, 'https://example.com/fr'));
+});
+
+test('pages router: --default-locale-prefix prefixes every locale', () => {
+  const { stdout } = run(['--dir', path.join(FIXTURES, 'pages-i18n'), '--base-url', 'https://example.com', '--dry-run', '--default-locale-prefix']);
+  assert.ok(locCount(stdout, 'https://example.com/en/about'));
+  assert.ok(!locCount(stdout, 'https://example.com/about'), 'unprefixed default should not appear');
+});
+
+test('pages router: dynamic [id] route skipped, reported to stderr', () => {
+  const { stderr } = run(['--dir', path.join(FIXTURES, 'pages-i18n'), '--base-url', 'https://example.com', '--dry-run']);
+  assert.ok(/1 dynamic template\(s\) skipped/.test(stderr));
+});
+
+// ---------- No i18n ----------
+
+test('single-locale project: no hreflang, no locale prefix', () => {
+  const { stdout, stderr } = run(['--dir', path.join(FIXTURES, 'single'), '--base-url', 'https://example.com', '--dry-run']);
+  assert.ok(locCount(stdout, 'https://example.com/about'));
+  assert.ok(!stdout.includes('hreflang'), 'no hreflang should be emitted without i18n config');
+  assert.ok(/Locales: none detected/.test(stderr));
+});
+
+test('single-locale project: --lastmod adds a date, --no-priority omits priority', () => {
+  const { stdout } = run(['--dir', path.join(FIXTURES, 'single'), '--base-url', 'https://example.com', '--dry-run', '--lastmod', '--no-priority']);
+  assert.ok(/<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/.test(stdout));
+  assert.ok(!stdout.includes('<priority>'));
+});
+
+test('single-locale project: --changefreq applied to every URL', () => {
+  const { stdout } = run(['--dir', path.join(FIXTURES, 'single'), '--base-url', 'https://example.com', '--dry-run', '--changefreq', 'weekly']);
+  const urlBlocks = stdout.split('<url>').slice(1);
+  assert.strictEqual(urlBlocks.length, 2);
+  for (const block of urlBlocks) assert.ok(block.includes('<changefreq>weekly</changefreq>'));
+});
+
+// ---------- Multi-segment / catch-all params ----------
+
+test('multi-dynamic: object-keyed params expand [category]/[id]', () => {
+  const { stdout } = run([
+    '--dir', path.join(FIXTURES, 'multi-dynamic'),
+    '--base-url', 'https://example.com',
+    '--dry-run',
+    '--params', path.join(FIXTURES, 'multi-dynamic', 'params.json'),
+  ]);
+  assert.ok(locCount(stdout, 'https://example.com/products/shoes/123'));
+  assert.ok(locCount(stdout, 'https://example.com/products/hats/456'));
+});
+
+test('multi-dynamic: catch-all accepts string and array param forms', () => {
+  const { stdout } = run([
+    '--dir', path.join(FIXTURES, 'multi-dynamic'),
+    '--base-url', 'https://example.com',
+    '--dry-run',
+    '--params', path.join(FIXTURES, 'multi-dynamic', 'params.json'),
+  ]);
+  assert.ok(locCount(stdout, 'https://example.com/docs/getting-started'));
+  assert.ok(locCount(stdout, 'https://example.com/docs/guides/advanced/auth'));
+});
+
+test('multi-dynamic: templates absent from params.json are skipped, not crashed', () => {
+  const { status, stderr } = run(['--dir', path.join(FIXTURES, 'multi-dynamic'), '--base-url', 'https://example.com', '--dry-run']);
+  assert.strictEqual(status, 0);
+  assert.ok(/2 dynamic template\(s\) skipped/.test(stderr));
+});
+
+// ---------- CLI validation ----------
+
+test('errors without --base-url', () => {
+  const { status, stderr } = run(['--dir', path.join(FIXTURES, 'single'), '--dry-run']);
+  assert.notStrictEqual(status, 0);
+  assert.ok(/--base-url is required/.test(stderr));
+});
+
+test('errors on invalid --changefreq value', () => {
+  const { status, stderr } = run(['--dir', path.join(FIXTURES, 'single'), '--base-url', 'https://example.com', '--dry-run', '--changefreq', 'bogus']);
+  assert.notStrictEqual(status, 0);
+  assert.ok(/--changefreq must be one of/.test(stderr));
+});
+
+test('errors on missing --params file', () => {
+  const { status, stderr } = run(['--dir', path.join(FIXTURES, 'single'), '--base-url', 'https://example.com', '--dry-run', '--params', 'does-not-exist.json']);
+  assert.notStrictEqual(status, 0);
+  assert.ok(/params file not found/.test(stderr));
+});
+
+test('errors when no app/pages directory found', () => {
+  const { status, stderr } = run(['--dir', __dirname, '--base-url', 'https://example.com', '--dry-run']);
+  assert.notStrictEqual(status, 0);
+  assert.ok(/no "app" or "pages" directory found/.test(stderr));
+});
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail === 0 ? 0 : 1);

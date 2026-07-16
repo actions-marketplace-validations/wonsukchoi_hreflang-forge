@@ -114,6 +114,15 @@ it by hand for a small, mostly-static site.
 </urlset>
 ```
 
+## Tests
+
+Zero-dependency test suite (spawns the CLI against fixture projects in
+`test/fixtures/`, asserts on stdout/stderr):
+
+```bash
+npm test
+```
+
 ## License
 
 MIT

@@ -1,0 +1,10 @@
+{
+  "/products/[category]/[id]": [
+    { "category": "shoes", "id": "123" },
+    { "category": "hats", "id": "456" }
+  ],
+  "/docs/[...slug]": [
+    "getting-started",
+    ["guides", "advanced", "auth"]
+  ]
+}
