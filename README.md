@@ -135,7 +135,10 @@ it by hand for a small, mostly-static site.
     # params: sitemap-params.json
     # exclude: /admin/**,/draft/**
     # changefreq: weekly
+    # chunk-size: 50000
     # lastmod: 'true'
+    # no-priority: 'true'
+    # default-locale-prefix: 'true'
     # robots-txt: robots.txt
 ```
 
