@@ -1,0 +1,66 @@
+name: 'hreflang-forge'
+description: 'Generate an i18n-aware sitemap.xml with hreflang alternates for a Next.js project'
+branding:
+  icon: 'globe'
+  color: 'blue'
+
+inputs:
+  base-url:
+    description: 'Site base URL (required)'
+    required: true
+  dir:
+    description: 'Project root to scan'
+    required: false
+    default: '.'
+  out:
+    description: 'Output file, relative to dir'
+    required: false
+    default: 'public/sitemap.xml'
+  params:
+    description: 'Path to a JSON file mapping dynamic route templates to param values'
+    required: false
+    default: ''
+  exclude:
+    description: 'Comma-separated glob(s) of URLs to exclude'
+    required: false
+    default: ''
+  changefreq:
+    description: 'changefreq value applied to every URL (always|hourly|daily|weekly|monthly|yearly|never)'
+    required: false
+    default: ''
+  chunk-size:
+    description: 'Max URLs per sitemap file before splitting into a sitemap index'
+    required: false
+    default: ''
+  robots-txt:
+    description: 'Path to robots.txt to upsert a Sitemap: line into (relative to dir)'
+    required: false
+    default: ''
+  lastmod:
+    description: 'Include <lastmod> from each page file mtime'
+    required: false
+    default: 'false'
+  no-priority:
+    description: 'Omit <priority>'
+    required: false
+    default: 'false'
+  default-locale-prefix:
+    description: 'Assume the default locale is also prefixed in URLs'
+    required: false
+    default: 'false'
+
+runs:
+  using: 'composite'
+  steps:
+    - shell: bash
+      run: |
+        ARGS=(--dir "${{ inputs.dir }}" --base-url "${{ inputs.base-url }}" --out "${{ inputs.out }}")
+        [ -n "${{ inputs.params }}" ] && ARGS+=(--params "${{ inputs.params }}")
+        [ -n "${{ inputs.exclude }}" ] && ARGS+=(--exclude "${{ inputs.exclude }}")
+        [ -n "${{ inputs.changefreq }}" ] && ARGS+=(--changefreq "${{ inputs.changefreq }}")
+        [ -n "${{ inputs.chunk-size }}" ] && ARGS+=(--chunk-size "${{ inputs.chunk-size }}")
+        [ -n "${{ inputs.robots-txt }}" ] && ARGS+=(--robots-txt "${{ inputs.robots-txt }}")
+        [ "${{ inputs.lastmod }}" = "true" ] && ARGS+=(--lastmod)
+        [ "${{ inputs.no-priority }}" = "true" ] && ARGS+=(--no-priority)
+        [ "${{ inputs.default-locale-prefix }}" = "true" ] && ARGS+=(--default-locale-prefix)
+        node "${{ github.action_path }}/bin/hreflang-forge.js" "${ARGS[@]}"

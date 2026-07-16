@@ -17,3 +17,14 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
       - run: npm test
+
+  action-smoke-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+        with:
+          base-url: https://example.com
+          dir: test/fixtures/pages-i18n
+      - run: test -f test/fixtures/pages-i18n/public/sitemap.xml && grep -q '<urlset' test/fixtures/pages-i18n/public/sitemap.xml
+        shell: bash

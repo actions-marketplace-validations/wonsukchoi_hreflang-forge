@@ -122,6 +122,28 @@ it by hand for a small, mostly-static site.
 </urlset>
 ```
 
+## Use as a GitHub Action
+
+```yaml
+- uses: actions/checkout@v4
+- uses: wonsukchoi/hreflang-forge@v1.0.0
+  with:
+    base-url: https://example.com
+    # optional:
+    # dir: .
+    # out: public/sitemap.xml
+    # params: sitemap-params.json
+    # exclude: /admin/**,/draft/**
+    # changefreq: weekly
+    # lastmod: 'true'
+    # robots-txt: robots.txt
+```
+
+Commit the generated `public/sitemap.xml` as part of your build, or add a
+step after it to deploy/upload the file — the action just writes it to disk,
+it doesn't commit or publish anything on its own. See `action.yml` for every
+input.
+
 ## Large sites
 
 When the URL count exceeds `--chunk-size` (default `50000`, the sitemaps.org
@@ -139,6 +161,10 @@ Zero-dependency test suite (spawns the CLI against fixture projects in
 ```bash
 npm test
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
