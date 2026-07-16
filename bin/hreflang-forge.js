@@ -315,6 +315,32 @@ function extractStringList(raw) {
     .filter(Boolean);
 }
 
+// Reads `basePath`/`trailingSlash` straight out of next.config.{js,mjs,ts,cjs}
+// via regex (never `require()`d or evaluated) — same read-only, no-exec
+// approach as detectLocales. Both affect every served URL, including
+// public/ static files, so they change what the sitemap should contain.
+function detectNextConfigOptions(dir) {
+  const configNames = ['next.config.js', 'next.config.mjs', 'next.config.ts', 'next.config.cjs'];
+  for (const name of configNames) {
+    const p = path.join(dir, name);
+    if (!fs.existsSync(p)) continue;
+    const src = fs.readFileSync(p, 'utf8');
+    const basePathMatch = src.match(/basePath\s*:\s*['"]([^'"]*)['"]/);
+    const trailingSlashMatch = src.match(/trailingSlash\s*:\s*(true|false)/);
+    const basePath = basePathMatch ? basePathMatch[1].replace(/\/+$/, '') : null;
+    const trailingSlash = trailingSlashMatch ? trailingSlashMatch[1] === 'true' : false;
+    if (basePath || trailingSlash) return { basePath: basePath || null, trailingSlash };
+  }
+  return { basePath: null, trailingSlash: false };
+}
+
+function applyPathOptions(urlPath, { basePath, trailingSlash }) {
+  let p = urlPath;
+  if (trailingSlash && !p.endsWith('/')) p += '/';
+  if (basePath) p = p === '/' ? basePath + (trailingSlash ? '/' : '') : basePath + p;
+  return p;
+}
+
 // ---------- Route -> URL expansion ----------
 
 function localizeAppRoute(route, locales, defaultLocale, useLocalePrefixSegment) {
@@ -444,15 +470,16 @@ function fileLastmod(filePath) {
 
 function buildSitemapXml(entries, baseUrl, opts) {
   const base = baseUrl.replace(/\/$/, '');
+  const pathOpts = { basePath: opts.basePath, trailingSlash: opts.trailingSlash };
+  const url = (p) => base + applyPathOptions(p, pathOpts);
   const lines = [];
   lines.push('<?xml version="1.0" encoding="UTF-8"?>');
   lines.push('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"');
   lines.push('        xmlns:xhtml="http://www.w3.org/1999/xhtml">');
 
   for (const entry of entries) {
-    const loc = escapeXml(base + entry.path);
     lines.push('  <url>');
-    lines.push(`    <loc>${loc}</loc>`);
+    lines.push(`    <loc>${escapeXml(url(entry.path))}</loc>`);
     if (opts.lastmod) {
       const lastmod = fileLastmod(entry.filePath);
       if (lastmod) lines.push(`    <lastmod>${lastmod}</lastmod>`);
@@ -466,11 +493,11 @@ function buildSitemapXml(entries, baseUrl, opts) {
     if (entry.alternates) {
       for (const alt of entry.alternates) {
         lines.push(
-          `    <xhtml:link rel="alternate" hreflang="${escapeXml(alt.locale)}" href="${escapeXml(base + alt.path)}"/>`
+          `    <xhtml:link rel="alternate" hreflang="${escapeXml(alt.locale)}" href="${escapeXml(url(alt.path))}"/>`
         );
       }
       // x-default points at the default locale entry
-      lines.push(`    <xhtml:link rel="alternate" hreflang="x-default" href="${escapeXml(base + entry.alternates[0].path)}"/>`);
+      lines.push(`    <xhtml:link rel="alternate" hreflang="x-default" href="${escapeXml(url(entry.alternates[0].path))}"/>`);
     }
     lines.push('  </url>');
   }
@@ -659,6 +686,7 @@ function main() {
   });
 
   const i18n = detectLocales(args.dir);
+  const nextConfig = detectNextConfigOptions(args.dir);
   const params = args.params ? loadParams(args.params) : null;
 
   const { routes: staticRoutes, skipped } = expandDynamicRoutes(routes, i18n, params);
@@ -671,15 +699,25 @@ function main() {
   entries = entries.filter((e) => !isExcluded(e.path));
   const excludedCount = beforeExclude - entries.length;
 
-  const xmlOpts = { priority: args.priority, lastmod: args.lastmod, changefreq: args.changefreq };
+  const xmlOpts = {
+    priority: args.priority,
+    lastmod: args.lastmod,
+    changefreq: args.changefreq,
+    basePath: nextConfig.basePath,
+    trailingSlash: nextConfig.trailingSlash,
+  };
 
   console.error(`Router(s): ${routerDirs.map((r) => r.type).join(', ')}`);
   console.error(`Route templates found: ${routes.length} (resolved to ${staticRoutes.length} URLs, ${skippedDynamic} dynamic template(s) skipped)`);
   console.error(i18n ? `Locales: ${i18n.locales.join(', ')} (from ${i18n.source})` : 'Locales: none detected (single-language sitemap)');
+  if (nextConfig.basePath || nextConfig.trailingSlash) {
+    console.error(`next.config: basePath=${nextConfig.basePath || '(none)'}, trailingSlash=${nextConfig.trailingSlash}`);
+  }
   if (args.exclude.length) console.error(`Excluded: ${excludedCount} URL(s) matched --exclude`);
   console.error(`URLs generated: ${entries.length}`);
 
   const base = args.baseUrl.replace(/\/$/, '');
+  const fileUrlBase = base + (nextConfig.basePath || '');
   const outPath = path.isAbsolute(args.out) ? args.out : path.join(args.dir, args.out);
   const chunks = chunkArray(entries, args.chunkSize);
   const needsIndex = chunks.length > 1;
@@ -697,13 +735,13 @@ function main() {
         console.log(buildSitemapXml(chunk, args.baseUrl, xmlOpts));
       });
       console.log(`<!-- ${path.basename(outPath)} (index) -->`);
-      console.log(buildSitemapIndexXml(chunkFiles.map((f) => `${base}/${f}`)));
+      console.log(buildSitemapIndexXml(chunkFiles.map((f) => `${fileUrlBase}/${f}`)));
     } else {
       fs.mkdirSync(outDir, { recursive: true });
       chunks.forEach((chunk, i) => {
         fs.writeFileSync(path.join(outDir, chunkFiles[i]), buildSitemapXml(chunk, args.baseUrl, xmlOpts), 'utf8');
       });
-      fs.writeFileSync(outPath, buildSitemapIndexXml(chunkFiles.map((f) => `${base}/${f}`)), 'utf8');
+      fs.writeFileSync(outPath, buildSitemapIndexXml(chunkFiles.map((f) => `${fileUrlBase}/${f}`)), 'utf8');
       console.error(`Written ${chunks.length} sitemap file(s) + index to ${outPath}`);
     }
   } else {
@@ -719,7 +757,7 @@ function main() {
 
   if (args.robotsTxt) {
     const robotsPath = path.isAbsolute(args.robotsTxt) ? args.robotsTxt : path.join(args.dir, args.robotsTxt);
-    const sitemapUrl = `${base}/${path.basename(outPath)}`;
+    const sitemapUrl = `${fileUrlBase}/${path.basename(outPath)}`;
     if (args.dryRun) {
       console.error(`(dry-run) Would upsert "Sitemap: ${sitemapUrl}" in ${robotsPath}`);
     } else {

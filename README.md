@@ -68,6 +68,14 @@ projects without a `[locale]` segment), locale-prefixed URLs are assumed:
 `--default-locale-prefix` if your setup prefixes every locale, including the
 default.
 
+## basePath and trailingSlash
+
+If `next.config.js` sets `basePath` and/or `trailingSlash: true`, every URL
+in the sitemap (including hreflang alternates, sitemap-index entries, and
+the `robots.txt` `Sitemap:` line) is adjusted to match — `basePath` applies
+to `public/` static files too in Next.js, so `sitemap.xml` itself is served
+under it. No flag needed; this is detected automatically alongside i18n.
+
 ## Dynamic routes
 
 Routes with dynamic segments (`[slug]`, `[id]`, `[...slug]`, etc.) need a
@@ -198,7 +206,8 @@ npm test
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Security issues: see
+[SECURITY.md](SECURITY.md). Release history: [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

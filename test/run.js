@@ -185,6 +185,30 @@ test('multi-dynamic: templates absent from params.json are skipped, not crashed'
   assert.ok(/3 dynamic template\(s\) skipped/.test(stderr));
 });
 
+// ---------- basePath / trailingSlash ----------
+
+test('next.config basePath + trailingSlash are applied to every URL', () => {
+  const { stdout, stderr } = run(['--dir', path.join(FIXTURES, 'basepath-trailing'), '--base-url', 'https://example.com', '--dry-run']);
+  assert.ok(/next\.config: basePath=\/docs, trailingSlash=true/.test(stderr));
+  assert.ok(locCount(stdout, 'https://example.com/docs/'), 'home should be basePath with trailing slash, no double slash');
+  assert.ok(locCount(stdout, 'https://example.com/docs/about/'));
+  assert.ok(!stdout.includes('https://example.com/about'), 'unprefixed path should not appear');
+});
+
+test('--robots-txt and sitemap index URLs are prefixed with basePath too', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hreflang-forge-basepath-'));
+  fs.mkdirSync(path.join(tmpDir, 'pages'), { recursive: true });
+  fs.writeFileSync(path.join(tmpDir, 'pages', 'index.js'), 'export default function Home(){return null}\n');
+  fs.writeFileSync(path.join(tmpDir, 'next.config.js'), "module.exports = { basePath: '/docs' };\n");
+
+  const { stderr } = run(['--dir', tmpDir, '--base-url', 'https://example.com', '--robots-txt']);
+  assert.ok(/Written to/.test(stderr));
+  const robots = fs.readFileSync(path.join(tmpDir, 'robots.txt'), 'utf8');
+  assert.ok(robots.includes('Sitemap: https://example.com/docs/sitemap.xml'));
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
 // ---------- Exclude ----------
 
 test('--exclude drops matching URLs (comma-separated globs)', () => {
