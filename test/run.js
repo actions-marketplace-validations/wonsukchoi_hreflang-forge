@@ -2,6 +2,8 @@
 'use strict';
 
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
@@ -154,6 +156,63 @@ test('multi-dynamic: templates absent from params.json are skipped, not crashed'
   const { status, stderr } = run(['--dir', path.join(FIXTURES, 'multi-dynamic'), '--base-url', 'https://example.com', '--dry-run']);
   assert.strictEqual(status, 0);
   assert.ok(/2 dynamic template\(s\) skipped/.test(stderr));
+});
+
+// ---------- Exclude ----------
+
+test('--exclude drops matching URLs (comma-separated globs)', () => {
+  const { stdout, stderr } = run(['--dir', path.join(FIXTURES, 'pages-i18n'), '--base-url', 'https://example.com', '--dry-run', '--exclude', '/about,/fr/about']);
+  assert.ok(!locCount(stdout, 'https://example.com/about'));
+  assert.ok(!locCount(stdout, 'https://example.com/fr/about'));
+  assert.ok(locCount(stdout, 'https://example.com/'));
+  assert.ok(/Excluded: 2 URL\(s\)/.test(stderr));
+});
+
+test('--exclude supports ** wildcard', () => {
+  const { stdout } = run(['--dir', path.join(FIXTURES, 'pages-i18n'), '--base-url', 'https://example.com', '--dry-run', '--exclude', '/**about']);
+  assert.ok(!stdout.includes('/about'));
+});
+
+// ---------- Chunking / sitemap index ----------
+
+test('--chunk-size 1 splits into per-URL files plus a sitemap index', () => {
+  const { stdout, stderr } = run(['--dir', path.join(FIXTURES, 'pages-i18n'), '--base-url', 'https://example.com', '--dry-run', '--chunk-size', '1']);
+  assert.ok(/Chunking: 4 URLs > 1\/file, writing 4 files/.test(stderr));
+  assert.ok(stdout.includes('<!-- sitemap-1.xml -->'));
+  assert.ok(stdout.includes('<!-- sitemap-4.xml -->'));
+  assert.ok(stdout.includes('<sitemapindex'));
+  assert.ok(stdout.includes('<loc>https://example.com/sitemap-1.xml</loc>'));
+});
+
+test('under chunk-size threshold, a single sitemap.xml is produced (no index)', () => {
+  const { stdout } = run(['--dir', path.join(FIXTURES, 'pages-i18n'), '--base-url', 'https://example.com', '--dry-run']);
+  assert.ok(!stdout.includes('<sitemapindex'));
+  assert.ok(stdout.includes('<urlset'));
+});
+
+test('errors on invalid --chunk-size', () => {
+  const { status, stderr } = run(['--dir', path.join(FIXTURES, 'single'), '--base-url', 'https://example.com', '--dry-run', '--chunk-size', '0']);
+  assert.notStrictEqual(status, 0);
+  assert.ok(/--chunk-size must be a positive integer/.test(stderr));
+});
+
+// ---------- robots.txt ----------
+
+test('--robots-txt writes a Sitemap line and is idempotent on re-run', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hreflang-forge-robots-'));
+  fs.mkdirSync(path.join(tmpDir, 'pages'), { recursive: true });
+  fs.writeFileSync(path.join(tmpDir, 'pages', 'index.js'), 'export default function Home(){return null}\n');
+
+  run(['--dir', tmpDir, '--base-url', 'https://example.com', '--robots-txt']);
+  const first = fs.readFileSync(path.join(tmpDir, 'robots.txt'), 'utf8');
+  assert.ok(first.includes('Sitemap: https://example.com/sitemap.xml'));
+
+  run(['--dir', tmpDir, '--base-url', 'https://example.com', '--robots-txt']);
+  const second = fs.readFileSync(path.join(tmpDir, 'robots.txt'), 'utf8');
+  const occurrences = (second.match(/Sitemap:/g) || []).length;
+  assert.strictEqual(occurrences, 1, 'robots.txt should not accumulate duplicate Sitemap lines');
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
 // ---------- CLI validation ----------

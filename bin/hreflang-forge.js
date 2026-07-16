@@ -27,6 +27,9 @@ function parseArgs(argv) {
     lastmod: false,
     changefreq: null,
     params: null,
+    exclude: [],
+    chunkSize: 50000,
+    robotsTxt: null,
     help: false,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -59,6 +62,15 @@ function parseArgs(argv) {
       case '--params':
         args.params = argv[++i];
         break;
+      case '--exclude':
+        args.exclude.push(...argv[++i].split(',').map((s) => s.trim()).filter(Boolean));
+        break;
+      case '--chunk-size':
+        args.chunkSize = parseInt(argv[++i], 10);
+        break;
+      case '--robots-txt':
+        args.robotsTxt = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : 'robots.txt';
+        break;
       case '-h':
       case '--help':
         args.help = true;
@@ -69,6 +81,9 @@ function parseArgs(argv) {
         else if (a.startsWith('--dir=')) args.dir = path.resolve(a.slice('--dir='.length));
         else if (a.startsWith('--changefreq=')) args.changefreq = a.slice('--changefreq='.length);
         else if (a.startsWith('--params=')) args.params = a.slice('--params='.length);
+        else if (a.startsWith('--exclude=')) args.exclude.push(...a.slice('--exclude='.length).split(',').map((s) => s.trim()).filter(Boolean));
+        else if (a.startsWith('--chunk-size=')) args.chunkSize = parseInt(a.slice('--chunk-size='.length), 10);
+        else if (a.startsWith('--robots-txt=')) args.robotsTxt = a.slice('--robots-txt='.length);
     }
   }
   return args;
@@ -93,6 +108,12 @@ Options:
   --no-priority             Omit <priority> (default: on, computed from route depth)
   --params <file.json>      JSON file mapping dynamic route templates to param values,
                              used to expand [slug]-style routes (see README)
+  --exclude <glob[,glob]>   Exclude URLs matching a glob (* = one segment, ** = any depth).
+                             Repeatable, or comma-separated in one flag
+  --chunk-size <n>          Max URLs per sitemap file before splitting into a
+                             sitemap index (default: 50000, the sitemaps.org limit)
+  --robots-txt [path]       Append/update a "Sitemap:" line in robots.txt
+                             (default path: robots.txt, relative to --dir)
   -h, --help                Show this help
 `);
 }
@@ -350,6 +371,34 @@ function computePriority(depth) {
   return Math.max(0.5, 1 - depth * 0.1);
 }
 
+// ---------- Exclude globs ----------
+
+function globToRegExp(glob) {
+  let re = '';
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === '*') {
+      if (glob[i + 1] === '*') {
+        re += '.*';
+        i++;
+      } else {
+        re += '[^/]*';
+      }
+    } else if (c === '?') {
+      re += '[^/]';
+    } else {
+      re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+  return new RegExp(`^${re}$`);
+}
+
+function makeExcludeMatcher(patterns) {
+  if (!patterns.length) return () => false;
+  const regexes = patterns.map(globToRegExp);
+  return (urlPath) => regexes.some((re) => re.test(urlPath));
+}
+
 // ---------- XML generation ----------
 
 function escapeXml(s) {
@@ -406,6 +455,41 @@ function buildSitemapXml(entries, baseUrl, opts) {
 
   lines.push('</urlset>');
   return lines.join('\n') + '\n';
+}
+
+function chunkArray(arr, size) {
+  const chunks = [];
+  for (let i = 0; i < arr.length; i += size) chunks.push(arr.slice(i, i + size));
+  return chunks;
+}
+
+function buildSitemapIndexXml(fileUrls) {
+  const lines = [];
+  lines.push('<?xml version="1.0" encoding="UTF-8"?>');
+  lines.push('<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">');
+  for (const url of fileUrls) {
+    lines.push('  <sitemap>');
+    lines.push(`    <loc>${escapeXml(url)}</loc>`);
+    lines.push('  </sitemap>');
+  }
+  lines.push('</sitemapindex>');
+  return lines.join('\n') + '\n';
+}
+
+// Writes/updates a "Sitemap: <url>" line in robots.txt, replacing any
+// existing sitemap line pointing at the same output rather than duplicating.
+function upsertRobotsTxt(robotsPath, sitemapUrl) {
+  let content = '';
+  try {
+    content = fs.readFileSync(robotsPath, 'utf8');
+  } catch {
+    content = 'User-agent: *\nAllow: /\n';
+  }
+  const lines = content.split('\n').filter((l) => !/^Sitemap:/i.test(l.trim()));
+  while (lines.length && lines[lines.length - 1].trim() === '') lines.pop();
+  lines.push('', `Sitemap: ${sitemapUrl}`);
+  fs.mkdirSync(path.dirname(robotsPath), { recursive: true });
+  fs.writeFileSync(robotsPath, lines.join('\n').replace(/^\n+/, '') + '\n', 'utf8');
 }
 
 // ---------- Dynamic route expansion ----------
@@ -523,6 +607,11 @@ function main() {
     process.exit(1);
   }
 
+  if (!Number.isInteger(args.chunkSize) || args.chunkSize < 1) {
+    console.error('Error: --chunk-size must be a positive integer');
+    process.exit(1);
+  }
+
   const routerDirs = findRouterRoot(args.dir);
   if (routerDirs.length === 0) {
     console.error(`Error: no "app" or "pages" directory found under ${args.dir}`);
@@ -551,28 +640,69 @@ function main() {
   const { routes: staticRoutes, skipped } = expandDynamicRoutes(routes, i18n, params);
   skippedDynamic = skipped;
 
-  const entries = buildUrlEntries(staticRoutes, i18n, { defaultLocalePrefix: args.defaultLocalePrefix });
+  let entries = buildUrlEntries(staticRoutes, i18n, { defaultLocalePrefix: args.defaultLocalePrefix });
 
-  const xml = buildSitemapXml(entries, args.baseUrl, {
-    priority: args.priority,
-    lastmod: args.lastmod,
-    changefreq: args.changefreq,
-  });
+  const isExcluded = makeExcludeMatcher(args.exclude);
+  const beforeExclude = entries.length;
+  entries = entries.filter((e) => !isExcluded(e.path));
+  const excludedCount = beforeExclude - entries.length;
+
+  const xmlOpts = { priority: args.priority, lastmod: args.lastmod, changefreq: args.changefreq };
 
   console.error(`Router(s): ${routerDirs.map((r) => r.type).join(', ')}`);
   console.error(`Route templates found: ${routes.length} (resolved to ${staticRoutes.length} URLs, ${skippedDynamic} dynamic template(s) skipped)`);
   console.error(i18n ? `Locales: ${i18n.locales.join(', ')} (from ${i18n.source})` : 'Locales: none detected (single-language sitemap)');
+  if (args.exclude.length) console.error(`Excluded: ${excludedCount} URL(s) matched --exclude`);
   console.error(`URLs generated: ${entries.length}`);
 
-  if (args.dryRun) {
-    console.log(xml);
-    return;
+  const base = args.baseUrl.replace(/\/$/, '');
+  const outPath = path.isAbsolute(args.out) ? args.out : path.join(args.dir, args.out);
+  const chunks = chunkArray(entries, args.chunkSize);
+  const needsIndex = chunks.length > 1;
+
+  if (needsIndex) {
+    const outDir = path.dirname(outPath);
+    const outExt = path.extname(outPath) || '.xml';
+    const outBase = path.basename(outPath, outExt);
+    const chunkFiles = chunks.map((_, i) => `${outBase}-${i + 1}${outExt}`);
+    console.error(`Chunking: ${entries.length} URLs > ${args.chunkSize}/file, writing ${chunks.length} files + a sitemap index`);
+
+    if (args.dryRun) {
+      chunks.forEach((chunk, i) => {
+        console.log(`<!-- ${chunkFiles[i]} -->`);
+        console.log(buildSitemapXml(chunk, args.baseUrl, xmlOpts));
+      });
+      console.log(`<!-- ${path.basename(outPath)} (index) -->`);
+      console.log(buildSitemapIndexXml(chunkFiles.map((f) => `${base}/${f}`)));
+    } else {
+      fs.mkdirSync(outDir, { recursive: true });
+      chunks.forEach((chunk, i) => {
+        fs.writeFileSync(path.join(outDir, chunkFiles[i]), buildSitemapXml(chunk, args.baseUrl, xmlOpts), 'utf8');
+      });
+      fs.writeFileSync(outPath, buildSitemapIndexXml(chunkFiles.map((f) => `${base}/${f}`)), 'utf8');
+      console.error(`Written ${chunks.length} sitemap file(s) + index to ${outPath}`);
+    }
+  } else {
+    const xml = buildSitemapXml(entries, args.baseUrl, xmlOpts);
+    if (args.dryRun) {
+      console.log(xml);
+    } else {
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, xml, 'utf8');
+      console.error(`Written to ${outPath}`);
+    }
   }
 
-  const outPath = path.isAbsolute(args.out) ? args.out : path.join(args.dir, args.out);
-  fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  fs.writeFileSync(outPath, xml, 'utf8');
-  console.error(`Written to ${outPath}`);
+  if (args.robotsTxt) {
+    const robotsPath = path.isAbsolute(args.robotsTxt) ? args.robotsTxt : path.join(args.dir, args.robotsTxt);
+    const sitemapUrl = `${base}/${path.basename(outPath)}`;
+    if (args.dryRun) {
+      console.error(`(dry-run) Would upsert "Sitemap: ${sitemapUrl}" in ${robotsPath}`);
+    } else {
+      upsertRobotsTxt(robotsPath, sitemapUrl);
+      console.error(`Updated ${robotsPath}`);
+    }
+  }
 }
 
 main();

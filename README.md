@@ -1,5 +1,7 @@
 # hreflang-forge
 
+[![test](https://github.com/wonsukchoi/hreflang-forge/actions/workflows/test.yml/badge.svg)](https://github.com/wonsukchoi/hreflang-forge/actions/workflows/test.yml)
+
 Zero-dependency CLI. Scans a Next.js project (Pages Router or App Router),
 detects routes + i18n locales, generates `sitemap.xml` with `hreflang`
 alternate links for every page.
@@ -33,6 +35,9 @@ Writes to `public/sitemap.xml` by default.
 | `--changefreq <value>` | Include `<changefreq>` on every URL (`always\|hourly\|daily\|weekly\|monthly\|yearly\|never`) |
 | `--no-priority` | Omit `<priority>` (default: on, computed from route depth — home is `1.0`, each path segment subtracts `0.1`, floor `0.5`) |
 | `--params <file.json>` | Expand dynamic routes (`[slug]`, `[...slug]`, etc.) using values from a JSON file |
+| `--exclude <glob[,glob]>` | Exclude URLs matching a glob (`*` = one path segment, `**` = any depth). Repeatable, or comma-separated in one flag |
+| `--chunk-size <n>` | Max URLs per sitemap file before splitting into a sitemap index (default: `50000`, the sitemaps.org limit) |
+| `--robots-txt [path]` | Append/update a `Sitemap:` line in robots.txt (default: `robots.txt` under `--dir`) — idempotent, replaces any existing line instead of duplicating |
 | `-h, --help` | Show help |
 
 ## What it detects
@@ -113,6 +118,15 @@ it by hand for a small, mostly-static site.
   </url>
 </urlset>
 ```
+
+## Large sites
+
+When the URL count exceeds `--chunk-size` (default `50000`, the sitemaps.org
+per-file limit), `--out` becomes a sitemap **index** file, and the actual
+URLs are split across `<out-basename>-1.xml`, `-2.xml`, etc. written
+alongside it. Sitemap index entries assume the output directory is served at
+your site root (the default `public/` convention), so each chunk's URL is
+`<base-url>/<chunk-filename>`.
 
 ## Tests
 
