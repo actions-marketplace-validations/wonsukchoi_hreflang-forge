@@ -110,7 +110,38 @@ test('pages router: locales detected despite a nested `domains` array in the i18
   const { stdout, stderr } = run(['--dir', path.join(FIXTURES, 'pages-i18n-domains'), '--base-url', 'https://example.com', '--dry-run']);
   assert.ok(/Locales: en, de/.test(stderr), 'nested domains array should not truncate i18n block parsing');
   assert.ok(locCount(stdout, 'https://example.com/'));
-  assert.ok(locCount(stdout, 'https://example.com/de'));
+  assert.ok(locCount(stdout, 'https://example.de/'), 'domains config should route de to its own domain, not a /de prefix');
+});
+
+test('domain-based i18n: each locale gets its own domain, hreflang alternates cross-reference all domains', () => {
+  const { stdout, stderr } = run(['--dir', path.join(FIXTURES, 'pages-i18n-domains'), '--base-url', 'https://example.com', '--dry-run']);
+  assert.ok(/Domain-based routing: example\.com \(en\), example\.de \(de\)/.test(stderr));
+  assert.ok(!locCount(stdout, 'https://example.com/de'), 'de should not appear as a path prefix on the en domain');
+  assert.ok(stdout.includes('hreflang="de" href="https://example.de/"'));
+  assert.ok(stdout.includes('hreflang="en" href="https://example.com/"'));
+});
+
+test('domain-based i18n: a locale not claimed by any restricted domain falls back to the unrestricted domain, prefixed', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hreflang-forge-domains-catchall-'));
+  fs.mkdirSync(path.join(tmpDir, 'pages'), { recursive: true });
+  fs.writeFileSync(path.join(tmpDir, 'pages', 'index.js'), 'export default function Home(){return null}\n');
+  fs.writeFileSync(path.join(tmpDir, 'next.config.js'), `module.exports = {
+    i18n: {
+      locales: ['en', 'de', 'fr'],
+      defaultLocale: 'en',
+      domains: [
+        { domain: 'example.com', defaultLocale: 'en' },
+        { domain: 'example.de', defaultLocale: 'de', locales: ['de'] },
+      ],
+    },
+  };`);
+
+  const { stdout } = run(['--dir', tmpDir, '--base-url', 'https://example.com', '--dry-run']);
+  assert.ok(locCount(stdout, 'https://example.com/fr'), 'fr is unclaimed, should fall back to prefixed path on the unrestricted domain');
+  assert.ok(locCount(stdout, 'https://example.de/'));
+  assert.ok(!locCount(stdout, 'https://example.de/fr'), 'fr should not appear on the restricted de-only domain');
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
 test('app router: locales detected from a next-intl middleware.ts (no separate i18n config file)', () => {

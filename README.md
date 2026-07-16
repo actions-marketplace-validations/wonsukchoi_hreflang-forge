@@ -68,6 +68,17 @@ projects without a `[locale]` segment), locale-prefixed URLs are assumed:
 `--default-locale-prefix` if your setup prefixes every locale, including the
 default.
 
+**Domain-based locale routing** — if `next.config.js`'s legacy `i18n` block
+has a `domains: [{ domain, defaultLocale, locales? }]` array, each locale
+gets a URL on its own domain instead of a path prefix on one domain (e.g.
+`https://example.de/about` instead of `https://example.com/de/about`),
+matching Next.js's [domain-based routing](https://nextjs.org/docs/pages/guides/internationalization#domain-routing).
+Each locale is assigned to exactly one domain (no duplicate URLs across
+domains): a domain whose `locales` array explicitly claims it wins, then
+whichever domain has it as `defaultLocale`, then the first domain that
+doesn't restrict `locales` (which implicitly serves every locale via
+prefix). hreflang alternates cross-reference every domain correctly.
+
 ## basePath and trailingSlash
 
 If `next.config.js` sets `basePath` and/or `trailingSlash: true`, every URL

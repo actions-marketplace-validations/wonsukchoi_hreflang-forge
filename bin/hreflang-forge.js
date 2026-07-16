@@ -248,6 +248,65 @@ function extractBracedBlock(src, keyRegex) {
   return src.slice(start, i - 1);
 }
 
+// Finds `keyRegex` (must end just before the opening '[') and returns the
+// contents of its bracket-balanced array, same rationale as
+// extractBracedBlock but for `domains: [...]`-style arrays of objects.
+function extractBracketedArray(src, keyRegex) {
+  const m = src.match(keyRegex);
+  if (!m) return null;
+  let depth = 1;
+  let i = m.index + m[0].length;
+  const start = i;
+  for (; i < src.length && depth > 0; i++) {
+    if (src[i] === '[') depth++;
+    else if (src[i] === ']') depth--;
+  }
+  if (depth !== 0) return null;
+  return src.slice(start, i - 1);
+}
+
+// Splits a `[{...}, {...}]` array body into its top-level `{...}` object
+// substrings (brace-balanced, so nested objects inside each entry don't
+// confuse the split).
+function splitTopLevelObjects(arrayBody) {
+  const objects = [];
+  let depth = 0;
+  let start = -1;
+  for (let i = 0; i < arrayBody.length; i++) {
+    if (arrayBody[i] === '{') {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (arrayBody[i] === '}') {
+      depth--;
+      if (depth === 0 && start !== -1) {
+        objects.push(arrayBody.slice(start, i + 1));
+        start = -1;
+      }
+    }
+  }
+  return objects;
+}
+
+// Parses next.config.js's i18n `domains: [{ domain, defaultLocale, locales? }]`
+// — Next.js's domain-based i18n routing, where each locale (or subset of
+// locales) is served from its own hostname instead of a path prefix.
+function parseDomainsConfig(block) {
+  const arrayBody = extractBracketedArray(block, /domains\s*:\s*\[/);
+  if (arrayBody === null) return null;
+  const domains = splitTopLevelObjects(arrayBody).map((obj) => {
+    const domainMatch = obj.match(/domain\s*:\s*['"]([^'"]+)['"]/);
+    const defaultLocaleMatch = obj.match(/defaultLocale\s*:\s*['"]([^'"]+)['"]/);
+    const localesMatch = obj.match(/locales\s*:\s*\[([^\]]*)\]/);
+    if (!domainMatch || !defaultLocaleMatch) return null;
+    return {
+      domain: domainMatch[1],
+      defaultLocale: defaultLocaleMatch[1],
+      locales: localesMatch ? extractStringList(localesMatch[1]) : null,
+    };
+  }).filter(Boolean);
+  return domains.length ? domains : null;
+}
+
 function detectLocales(dir) {
   // 1. Legacy Pages Router i18n block in next.config.{js,mjs,ts,cjs}
   const configNames = ['next.config.js', 'next.config.mjs', 'next.config.ts', 'next.config.cjs'];
@@ -262,7 +321,8 @@ function detectLocales(dir) {
       if (localesMatch) {
         const locales = extractStringList(localesMatch[1]);
         const defaultLocale = defaultMatch ? defaultMatch[1] : locales[0];
-        return { locales, defaultLocale, source: name };
+        const domains = parseDomainsConfig(block);
+        return { locales, defaultLocale, source: name, domains };
       }
     }
   }
@@ -362,11 +422,39 @@ function localizeAppRoute(route, locales, defaultLocale, useLocalePrefixSegment)
   return null;
 }
 
+// Assigns each locale to exactly one domain, so a locale isn't listed on
+// multiple domains at once (Next.js lets an unrestricted domain serve every
+// locale via prefix, but a sitemap wants one canonical URL per locale, not
+// duplicate near-identical URLs across domains). Priority: a domain that
+// explicitly restricts to a `locales` list claiming this locale wins, then
+// whichever domain has it as its own defaultLocale, then the first domain
+// that doesn't restrict its locales (implicitly "supports everything").
+function assignLocalesToDomains(domains, allLocales) {
+  const ownerOf = new Map();
+  for (const d of domains) {
+    if (!d.locales) continue;
+    for (const locale of d.locales) {
+      if (!ownerOf.has(locale)) ownerOf.set(locale, d);
+    }
+  }
+  for (const d of domains) {
+    if (!ownerOf.has(d.defaultLocale)) ownerOf.set(d.defaultLocale, d);
+  }
+  const catchAll = domains.find((d) => !d.locales) || domains[0];
+  for (const locale of allLocales) {
+    if (!ownerOf.has(locale)) ownerOf.set(locale, catchAll);
+  }
+  return ownerOf;
+}
+
 function buildUrlEntries(routes, i18n, opts) {
   const entries = [];
 
   const usesLocaleSegment =
     i18n && routes.some((r) => r.segments[0] === '[locale]');
+  const domainOwner = i18n && i18n.domains && i18n.domains.length
+    ? assignLocalesToDomains(i18n.domains, i18n.locales)
+    : null;
 
   for (const route of routes) {
     if (!i18n) {
@@ -390,16 +478,29 @@ function buildUrlEntries(routes, i18n, opts) {
     }
 
     // Prefix-based locale routing (Pages Router legacy i18n, or app router
-    // without an explicit [locale] segment — assume path-prefix convention).
-    const group = i18n.locales.map((locale) => {
-      const prefix = locale === i18n.defaultLocale && !opts.defaultLocalePrefix ? '' : `/${locale}`;
-      const suffix = route.path === '/' ? '' : route.path;
-      return { locale, path: (prefix + suffix) || '/' };
-    });
+    // without an explicit [locale] segment — assume path-prefix convention),
+    // OR domain-based routing if next.config.js's i18n.domains is set: each
+    // domain gets its own origin instead of every locale sharing one.
+    const suffix = route.path === '/' ? '' : route.path;
+    let group;
+    if (domainOwner) {
+      const scheme = urlScheme(opts.baseUrl);
+      group = i18n.locales.map((locale) => {
+        const d = domainOwner.get(locale);
+        const prefix = locale === d.defaultLocale && !opts.defaultLocalePrefix ? '' : `/${locale}`;
+        return { locale, path: (prefix + suffix) || '/', origin: scheme + d.domain };
+      });
+    } else {
+      group = i18n.locales.map((locale) => {
+        const prefix = locale === i18n.defaultLocale && !opts.defaultLocalePrefix ? '' : `/${locale}`;
+        return { locale, path: (prefix + suffix) || '/' };
+      });
+    }
     for (const g of group) {
       entries.push({
         path: g.path,
         locale: g.locale,
+        origin: g.origin,
         alternates: group,
         filePath: route.filePath,
         depth: routeDepth(route.path),
@@ -417,6 +518,11 @@ function routeDepth(urlPath) {
 
 function computePriority(depth) {
   return Math.max(0.5, 1 - depth * 0.1);
+}
+
+function urlScheme(baseUrl) {
+  const m = (baseUrl || '').match(/^https?:\/\//);
+  return m ? m[0] : 'https://';
 }
 
 // ---------- Exclude globs ----------
@@ -471,7 +577,9 @@ function fileLastmod(filePath) {
 function buildSitemapXml(entries, baseUrl, opts) {
   const base = baseUrl.replace(/\/$/, '');
   const pathOpts = { basePath: opts.basePath, trailingSlash: opts.trailingSlash };
-  const url = (p) => base + applyPathOptions(p, pathOpts);
+  // Domain-based i18n gives each locale its own origin (item.origin);
+  // everything else shares the single --base-url origin.
+  const url = (item) => (item.origin || base) + applyPathOptions(item.path, pathOpts);
   const lines = [];
   lines.push('<?xml version="1.0" encoding="UTF-8"?>');
   lines.push('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"');
@@ -479,7 +587,7 @@ function buildSitemapXml(entries, baseUrl, opts) {
 
   for (const entry of entries) {
     lines.push('  <url>');
-    lines.push(`    <loc>${escapeXml(url(entry.path))}</loc>`);
+    lines.push(`    <loc>${escapeXml(url(entry))}</loc>`);
     if (opts.lastmod) {
       const lastmod = fileLastmod(entry.filePath);
       if (lastmod) lines.push(`    <lastmod>${lastmod}</lastmod>`);
@@ -493,11 +601,11 @@ function buildSitemapXml(entries, baseUrl, opts) {
     if (entry.alternates) {
       for (const alt of entry.alternates) {
         lines.push(
-          `    <xhtml:link rel="alternate" hreflang="${escapeXml(alt.locale)}" href="${escapeXml(url(alt.path))}"/>`
+          `    <xhtml:link rel="alternate" hreflang="${escapeXml(alt.locale)}" href="${escapeXml(url(alt))}"/>`
         );
       }
       // x-default points at the default locale entry
-      lines.push(`    <xhtml:link rel="alternate" hreflang="x-default" href="${escapeXml(url(entry.alternates[0].path))}"/>`);
+      lines.push(`    <xhtml:link rel="alternate" hreflang="x-default" href="${escapeXml(url(entry.alternates[0]))}"/>`);
     }
     lines.push('  </url>');
   }
@@ -692,7 +800,7 @@ function main() {
   const { routes: staticRoutes, skipped } = expandDynamicRoutes(routes, i18n, params);
   skippedDynamic = skipped;
 
-  let entries = buildUrlEntries(staticRoutes, i18n, { defaultLocalePrefix: args.defaultLocalePrefix });
+  let entries = buildUrlEntries(staticRoutes, i18n, { defaultLocalePrefix: args.defaultLocalePrefix, baseUrl: args.baseUrl });
 
   const isExcluded = makeExcludeMatcher(args.exclude);
   const beforeExclude = entries.length;
@@ -710,6 +818,9 @@ function main() {
   console.error(`Router(s): ${routerDirs.map((r) => r.type).join(', ')}`);
   console.error(`Route templates found: ${routes.length} (resolved to ${staticRoutes.length} URLs, ${skippedDynamic} dynamic template(s) skipped)`);
   console.error(i18n ? `Locales: ${i18n.locales.join(', ')} (from ${i18n.source})` : 'Locales: none detected (single-language sitemap)');
+  if (i18n && i18n.domains && i18n.domains.length) {
+    console.error(`Domain-based routing: ${i18n.domains.map((d) => `${d.domain} (${d.defaultLocale})`).join(', ')}`);
+  }
   if (nextConfig.basePath || nextConfig.trailingSlash) {
     console.error(`next.config: basePath=${nextConfig.basePath || '(none)'}, trailingSlash=${nextConfig.trailingSlash}`);
   }
