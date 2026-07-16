@@ -1,6 +1,9 @@
 # hreflang-forge
 
 [![test](https://github.com/wonsukchoi/hreflang-forge/actions/workflows/test.yml/badge.svg)](https://github.com/wonsukchoi/hreflang-forge/actions/workflows/test.yml)
+[![npm version](https://img.shields.io/npm/v/hreflang-forge.svg)](https://www.npmjs.com/package/hreflang-forge)
+[![npm downloads](https://img.shields.io/npm/dw/hreflang-forge.svg)](https://www.npmjs.com/package/hreflang-forge)
+[![license](https://img.shields.io/npm/l/hreflang-forge.svg)](LICENSE)
 
 Zero-dependency CLI. Scans a Next.js project (Pages Router or App Router),
 detects routes + i18n locales, generates `sitemap.xml` with `hreflang`
@@ -11,13 +14,13 @@ Single file. No `npm install` needed beyond Node itself.
 ## Usage
 
 ```bash
-node bin/hreflang-forge.js --base-url https://example.com
+npx hreflang-forge --base-url https://example.com
 ```
 
-or, once published/linked as a bin:
+or, running the script directly (e.g. from a clone):
 
 ```bash
-npx hreflang-forge --base-url https://example.com
+node bin/hreflang-forge.js --base-url https://example.com
 ```
 
 Writes to `public/sitemap.xml` by default.
