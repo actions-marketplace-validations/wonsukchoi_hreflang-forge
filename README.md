@@ -29,6 +29,9 @@ Writes to `public/sitemap.xml` by default.
 | `--out <path>` | Output file, relative to `--dir` (default: `public/sitemap.xml`) |
 | `--dry-run` | Print XML to stdout instead of writing a file |
 | `--default-locale-prefix` | Assume the default locale is also prefixed in URLs (default: unprefixed, matching Next.js legacy i18n behavior) |
+| `--lastmod` | Include `<lastmod>` per URL, from the page file's mtime |
+| `--changefreq <value>` | Include `<changefreq>` on every URL (`always\|hourly\|daily\|weekly\|monthly\|yearly\|never`) |
+| `--no-priority` | Omit `<priority>` (default: on, computed from route depth — home is `1.0`, each path segment subtracts `0.1`, floor `0.5`) |
 | `-h, --help` | Show help |
 
 ## What it detects

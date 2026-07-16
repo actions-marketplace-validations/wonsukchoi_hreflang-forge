@@ -23,6 +23,9 @@ function parseArgs(argv) {
     baseUrl: null,
     dryRun: false,
     defaultLocalePrefix: false,
+    priority: true,
+    lastmod: false,
+    changefreq: null,
     help: false,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -43,6 +46,15 @@ function parseArgs(argv) {
       case '--default-locale-prefix':
         args.defaultLocalePrefix = true;
         break;
+      case '--no-priority':
+        args.priority = false;
+        break;
+      case '--lastmod':
+        args.lastmod = true;
+        break;
+      case '--changefreq':
+        args.changefreq = argv[++i];
+        break;
       case '-h':
       case '--help':
         args.help = true;
@@ -51,10 +63,13 @@ function parseArgs(argv) {
         if (a.startsWith('--base-url=')) args.baseUrl = a.slice('--base-url='.length);
         else if (a.startsWith('--out=')) args.out = a.slice('--out='.length);
         else if (a.startsWith('--dir=')) args.dir = path.resolve(a.slice('--dir='.length));
+        else if (a.startsWith('--changefreq=')) args.changefreq = a.slice('--changefreq='.length);
     }
   }
   return args;
 }
+
+const VALID_CHANGEFREQ = new Set(['always', 'hourly', 'daily', 'weekly', 'monthly', 'yearly', 'never']);
 
 function printHelp() {
   console.log(`hreflang-forge — generate an i18n-aware sitemap.xml for Next.js
@@ -68,6 +83,9 @@ Options:
   --out <path>              Output file, relative to --dir (default: public/sitemap.xml)
   --dry-run                 Print XML to stdout, don't write a file
   --default-locale-prefix   Assume defaultLocale is also prefixed in URLs (default: not prefixed)
+  --lastmod                 Include <lastmod> from each page file's mtime
+  --changefreq <value>      Include <changefreq> on every URL (always|hourly|daily|weekly|monthly|yearly|never)
+  --no-priority             Omit <priority> (default: on, computed from route depth)
   -h, --help                Show this help
 `);
 }
@@ -101,9 +119,9 @@ function scanAppRouter(root) {
       return;
     }
 
-    const hasPage = entries.some((e) => e.isFile() && PAGE_FILE_RE.test(e.name));
-    if (hasPage) {
-      routes.push(buildAppRoute(segments));
+    const pageFile = entries.find((e) => e.isFile() && PAGE_FILE_RE.test(e.name));
+    if (pageFile) {
+      routes.push(buildAppRoute(segments, path.join(dir, pageFile.name)));
     }
 
     for (const entry of entries) {
@@ -124,13 +142,14 @@ function scanAppRouter(root) {
     }
   }
 
-  function buildAppRoute(segments) {
+  function buildAppRoute(segments, filePath) {
     const isDynamic = segments.some((s) => s.startsWith('['));
     const urlPath = '/' + segments.join('/');
     return {
       path: urlPath === '/' ? '/' : urlPath,
       segments,
       dynamic: isDynamic,
+      filePath,
     };
   }
 
@@ -173,6 +192,7 @@ function scanPagesRouter(root) {
         path: urlPath === '/' ? '/' : urlPath,
         segments: segs,
         dynamic: isDynamic,
+        filePath: path.join(dir, entry.name),
       });
     }
   }
@@ -259,6 +279,7 @@ function localizeAppRoute(route, locales, defaultLocale, useLocalePrefixSegment)
         locale,
         path: urlPath === '/' ? '/' : urlPath,
         dynamic: stillDynamic,
+        filePath: route.filePath,
       };
     });
   }
@@ -273,7 +294,7 @@ function buildUrlEntries(routes, i18n, opts) {
 
   for (const route of routes) {
     if (!i18n) {
-      entries.push({ path: route.path, alternates: null });
+      entries.push({ path: route.path, alternates: null, filePath: route.filePath, depth: routeDepth(route.path) });
       continue;
     }
 
@@ -285,6 +306,8 @@ function buildUrlEntries(routes, i18n, opts) {
           path: p.path,
           locale: p.locale,
           alternates: group,
+          filePath: p.filePath,
+          depth: Math.max(0, routeDepth(p.path) - 1), // exclude the [locale] segment itself
         });
       }
       continue;
@@ -298,11 +321,26 @@ function buildUrlEntries(routes, i18n, opts) {
       return { locale, path: (prefix + suffix) || '/' };
     });
     for (const g of group) {
-      entries.push({ path: g.path, locale: g.locale, alternates: group });
+      entries.push({
+        path: g.path,
+        locale: g.locale,
+        alternates: group,
+        filePath: route.filePath,
+        depth: routeDepth(route.path),
+      });
     }
   }
 
   return entries;
+}
+
+function routeDepth(urlPath) {
+  if (urlPath === '/') return 0;
+  return urlPath.split('/').filter(Boolean).length;
+}
+
+function computePriority(depth) {
+  return Math.max(0.5, 1 - depth * 0.1);
 }
 
 // ---------- XML generation ----------
@@ -316,7 +354,17 @@ function escapeXml(s) {
     .replace(/'/g, '&apos;');
 }
 
-function buildSitemapXml(entries, baseUrl) {
+function fileLastmod(filePath) {
+  if (!filePath) return null;
+  try {
+    const stat = fs.statSync(filePath);
+    return stat.mtime.toISOString().slice(0, 10);
+  } catch {
+    return null;
+  }
+}
+
+function buildSitemapXml(entries, baseUrl, opts) {
   const base = baseUrl.replace(/\/$/, '');
   const lines = [];
   lines.push('<?xml version="1.0" encoding="UTF-8"?>');
@@ -327,6 +375,16 @@ function buildSitemapXml(entries, baseUrl) {
     const loc = escapeXml(base + entry.path);
     lines.push('  <url>');
     lines.push(`    <loc>${loc}</loc>`);
+    if (opts.lastmod) {
+      const lastmod = fileLastmod(entry.filePath);
+      if (lastmod) lines.push(`    <lastmod>${lastmod}</lastmod>`);
+    }
+    if (opts.changefreq) {
+      lines.push(`    <changefreq>${opts.changefreq}</changefreq>`);
+    }
+    if (opts.priority) {
+      lines.push(`    <priority>${computePriority(entry.depth).toFixed(1)}</priority>`);
+    }
     if (entry.alternates) {
       for (const alt of entry.alternates) {
         lines.push(
@@ -355,6 +413,11 @@ function main() {
 
   if (!args.baseUrl) {
     console.error('Error: --base-url is required (e.g. --base-url https://example.com)');
+    process.exit(1);
+  }
+
+  if (args.changefreq && !VALID_CHANGEFREQ.has(args.changefreq)) {
+    console.error(`Error: --changefreq must be one of: ${[...VALID_CHANGEFREQ].join(', ')}`);
     process.exit(1);
   }
 
@@ -391,7 +454,11 @@ function main() {
 
   const entries = buildUrlEntries(staticRoutes, i18n, { defaultLocalePrefix: args.defaultLocalePrefix });
 
-  const xml = buildSitemapXml(entries, args.baseUrl);
+  const xml = buildSitemapXml(entries, args.baseUrl, {
+    priority: args.priority,
+    lastmod: args.lastmod,
+    changefreq: args.changefreq,
+  });
 
   console.error(`Router(s): ${routerDirs.map((r) => r.type).join(', ')}`);
   console.error(`Routes found: ${routes.length} (static: ${staticRoutes.length}, dynamic skipped: ${skippedDynamic})`);
