@@ -1,8 +1,16 @@
 {
   "name": "hreflang-forge",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Zero-dependency CLI that scans a Next.js project and generates an i18n-aware sitemap.xml with hreflang alternates",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wonsukchoi/hreflang-forge.git"
+  },
+  "homepage": "https://github.com/wonsukchoi/hreflang-forge#readme",
+  "bugs": {
+    "url": "https://github.com/wonsukchoi/hreflang-forge/issues"
+  },
   "bin": {
     "hreflang-forge": "bin/hreflang-forge.js"
   },
