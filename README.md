@@ -126,7 +126,7 @@ it by hand for a small, mostly-static site.
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: wonsukchoi/hreflang-forge@v1.0.0
+- uses: wonsukchoi/hreflang-forge@v1
   with:
     base-url: https://example.com
     # optional:
@@ -143,6 +143,37 @@ Commit the generated `public/sitemap.xml` as part of your build, or add a
 step after it to deploy/upload the file — the action just writes it to disk,
 it doesn't commit or publish anything on its own. See `action.yml` for every
 input.
+
+## Migrating from next-sitemap
+
+[`next-sitemap`](https://github.com/iamvishnusankar/next-sitemap) is the
+most common sitemap generator for Next.js, but it's config-file-driven,
+requires a dependency + a `postbuild` script, and doesn't generate hreflang
+alternates out of the box — you have to hand-write an `alternateRefs` array
+per page. hreflang-forge is a flags-only CLI: no config file, no
+dependency, and hreflang alternates come from your existing i18n setup
+automatically.
+
+Rough field mapping from `next-sitemap.config.js`:
+
+| next-sitemap | hreflang-forge |
+|---|---|
+| `siteUrl` | `--base-url` |
+| `outDir` / `sitemapBaseFileName` | `--out` |
+| `generateRobotsTxt: true` | `--robots-txt` |
+| `exclude: ['/admin/**']` | `--exclude '/admin/**'` |
+| `changefreq: 'weekly'` | `--changefreq weekly` |
+| `priority: 0.7` | computed automatically from route depth (or `--no-priority` to omit) |
+| `sitemapSize: 5000` | `--chunk-size 5000` |
+| per-page `alternateRefs: [...]` in `getServerSideProps`/`transform` | detected automatically from your i18n config — nothing to write per page |
+| dynamic route `additionalPaths()` | `--params <file.json>` (see [Dynamic routes](#dynamic-routes)) |
+
+If you're using `next-sitemap`'s `robotsTxtOptions.additionalSitemaps` for
+multiple sitemaps, or its per-route `transform()` for anything not covered
+above, keep it side by side — nothing stops the two tools running in the
+same project. hreflang-forge just aims to replace the common case (build a
+sitemap + robots.txt from your route tree and i18n config) without a
+dependency.
 
 ## Large sites
 
