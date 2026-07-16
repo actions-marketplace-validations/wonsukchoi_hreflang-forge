@@ -106,6 +106,13 @@ test('pages router: dynamic [id] route skipped, reported to stderr', () => {
   assert.ok(/1 dynamic template\(s\) skipped/.test(stderr));
 });
 
+test('pages router: locales detected despite a nested `domains` array in the i18n block', () => {
+  const { stdout, stderr } = run(['--dir', path.join(FIXTURES, 'pages-i18n-domains'), '--base-url', 'https://example.com', '--dry-run']);
+  assert.ok(/Locales: en, de/.test(stderr), 'nested domains array should not truncate i18n block parsing');
+  assert.ok(locCount(stdout, 'https://example.com/'));
+  assert.ok(locCount(stdout, 'https://example.com/de'));
+});
+
 // ---------- No i18n ----------
 
 test('single-locale project: no hreflang, no locale prefix', () => {
@@ -152,10 +159,22 @@ test('multi-dynamic: catch-all accepts string and array param forms', () => {
   assert.ok(locCount(stdout, 'https://example.com/docs/guides/advanced/auth'));
 });
 
+test('multi-dynamic: optional catch-all resolves base path without a trailing slash', () => {
+  const { stdout } = run([
+    '--dir', path.join(FIXTURES, 'multi-dynamic'),
+    '--base-url', 'https://example.com',
+    '--dry-run',
+    '--params', path.join(FIXTURES, 'multi-dynamic', 'params.json'),
+  ]);
+  assert.ok(locCount(stdout, 'https://example.com/shop'), 'empty param value should resolve to /shop, not /shop/');
+  assert.ok(!stdout.includes('https://example.com/shop/</loc>'), 'should not produce a trailing-slash URL');
+  assert.ok(locCount(stdout, 'https://example.com/shop/winter-sale'));
+});
+
 test('multi-dynamic: templates absent from params.json are skipped, not crashed', () => {
   const { status, stderr } = run(['--dir', path.join(FIXTURES, 'multi-dynamic'), '--base-url', 'https://example.com', '--dry-run']);
   assert.strictEqual(status, 0);
-  assert.ok(/2 dynamic template\(s\) skipped/.test(stderr));
+  assert.ok(/3 dynamic template\(s\) skipped/.test(stderr));
 });
 
 // ---------- Exclude ----------

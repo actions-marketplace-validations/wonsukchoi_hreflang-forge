@@ -6,5 +6,9 @@
   "/docs/[...slug]": [
     "getting-started",
     ["guides", "advanced", "auth"]
+  ],
+  "/shop/[[...slug]]": [
+    "",
+    "winter-sale"
   ]
 }

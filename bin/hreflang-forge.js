@@ -11,7 +11,6 @@ const fs = require('fs');
 const path = require('path');
 
 const PAGE_FILE_RE = /^page\.(js|jsx|ts|tsx)$/;
-const ROUTE_FILE_RE = /^(index)?\.(js|jsx|ts|tsx)$/;
 const IGNORED_PAGE_FILES = new Set(['_app', '_document', '_error', '_middleware']);
 
 // ---------- CLI ----------
@@ -231,6 +230,24 @@ function scanPagesRouter(root) {
 
 // ---------- i18n locale detection ----------
 
+// Finds `keyRegex` (must end just before the opening '{') and returns the
+// contents of its brace-balanced block. A naive non-greedy regex would stop
+// at the first '}', which breaks on configs with a nested object/array
+// inside (e.g. i18n's `domains: [{ domain: '...', defaultLocale: '...' }]`).
+function extractBracedBlock(src, keyRegex) {
+  const m = src.match(keyRegex);
+  if (!m) return null;
+  let depth = 1;
+  let i = m.index + m[0].length;
+  const start = i;
+  for (; i < src.length && depth > 0; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}') depth--;
+  }
+  if (depth !== 0) return null;
+  return src.slice(start, i - 1);
+}
+
 function detectLocales(dir) {
   // 1. Legacy Pages Router i18n block in next.config.{js,mjs,ts,cjs}
   const configNames = ['next.config.js', 'next.config.mjs', 'next.config.ts', 'next.config.cjs'];
@@ -238,9 +255,8 @@ function detectLocales(dir) {
     const p = path.join(dir, name);
     if (!fs.existsSync(p)) continue;
     const src = fs.readFileSync(p, 'utf8');
-    const i18nBlockMatch = src.match(/i18n\s*:\s*\{([\s\S]*?)\}/);
-    if (i18nBlockMatch) {
-      const block = i18nBlockMatch[1];
+    const block = extractBracedBlock(src, /i18n\s*:\s*\{/);
+    if (block !== null) {
       const localesMatch = block.match(/locales\s*:\s*\[([^\]]*)\]/);
       const defaultMatch = block.match(/defaultLocale\s*:\s*['"]([^'"]+)['"]/);
       if (localesMatch) {
@@ -569,7 +585,9 @@ function expandDynamicRoutes(routes, i18n, params) {
 
     for (const paramSet of paramSets) {
       try {
-        const concreteContent = substituteSegments(contentSegments, paramSet);
+        // filter(Boolean) drops empty segments produced by an optional
+        // catch-all ([[...slug]]) resolving to its base path (e.g. "").
+        const concreteContent = substituteSegments(contentSegments, paramSet).filter(Boolean);
         const concreteSegments = isLocaleShell ? ['[locale]', ...concreteContent] : concreteContent;
         const urlPath = '/' + concreteSegments.join('/');
         expanded.push({
