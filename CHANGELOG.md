@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. Format loosely
 follows [Keep a Changelog](https://keepachangelog.com/).
 
-## Unreleased
+## [1.2.0] — 2026-07-16
 
 ### Added
 - Detect `basePath` and `trailingSlash` from `next.config.js` and apply
@@ -57,6 +57,7 @@ Initial release.
   Marketplace.
 - Zero-dependency test suite (`npm test`) and CI on Node 18/20/22.
 
+[1.2.0]: https://github.com/wonsukchoi/hreflang-forge/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/wonsukchoi/hreflang-forge/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/wonsukchoi/hreflang-forge/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/wonsukchoi/hreflang-forge/releases/tag/v1.0.0
