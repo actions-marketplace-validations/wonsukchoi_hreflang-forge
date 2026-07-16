@@ -1,0 +1,85 @@
+# hreflang-forge
+
+Zero-dependency CLI. Scans a Next.js project (Pages Router or App Router),
+detects routes + i18n locales, generates `sitemap.xml` with `hreflang`
+alternate links for every page.
+
+Single file. No `npm install` needed beyond Node itself.
+
+## Usage
+
+```bash
+node bin/hreflang-forge.js --base-url https://example.com
+```
+
+or, once published/linked as a bin:
+
+```bash
+npx hreflang-forge --base-url https://example.com
+```
+
+Writes to `public/sitemap.xml` by default.
+
+### Options
+
+| Flag | Description |
+|---|---|
+| `--base-url <url>` | Site base URL (**required**) |
+| `--dir <path>` | Project root (default: cwd) |
+| `--out <path>` | Output file, relative to `--dir` (default: `public/sitemap.xml`) |
+| `--dry-run` | Print XML to stdout instead of writing a file |
+| `--default-locale-prefix` | Assume the default locale is also prefixed in URLs (default: unprefixed, matching Next.js legacy i18n behavior) |
+| `-h, --help` | Show help |
+
+## What it detects
+
+**Routers** — both are scanned if present:
+- App Router: `app/` or `src/app/`, one route per directory containing `page.{js,jsx,ts,tsx}`. Route groups `(group)` don't add a URL segment. Parallel route slots (`@slot`) and private folders (`_lib`) are skipped. `api/` is skipped.
+- Pages Router: `pages/` or `src/pages/`. `_app`, `_document`, `_error`, `_middleware`, and `api/` are skipped. `index.js` maps to the parent path.
+
+**Locales**, checked in order:
+1. Legacy Pages Router `i18n: { locales: [...], defaultLocale: ... }` in `next.config.{js,mjs,ts,cjs}`.
+2. A `locales` array in a custom i18n config file (`i18n.ts`, `i18n/config.ts`, `src/i18n.ts`, etc.) — the common `next-intl` pattern.
+3. Locale-code subfolders/files under `messages/` or `locales/`.
+
+If no locales are detected, a plain sitemap is generated with no hreflang alternates.
+
+**App Router + `[locale]` segment** — if a route's first segment is literally
+`[locale]`, the tool treats it as the locale slot: it substitutes each
+detected locale into that segment rather than treating it as an unresolvable
+dynamic param. This matches the standard `next-intl` / App Router i18n setup.
+
+**Prefix-based locale routing** — for Pages Router legacy i18n (or App Router
+projects without a `[locale]` segment), locale-prefixed URLs are assumed:
+`defaultLocale` is unprefixed (`/about`), other locales are prefixed
+(`/fr/about`) — matching Next.js's default `i18n` behavior. Pass
+`--default-locale-prefix` if your setup prefixes every locale, including the
+default.
+
+## Dynamic routes
+
+Routes with unresolved dynamic segments (`[slug]`, `[id]`, `[...slug]`, etc.)
+can't be expanded without a data source, so they're skipped — with a count
+reported to stderr. The `[locale]` segment itself doesn't count as dynamic;
+it's resolved from your locale list. For dynamic content pages (blog posts,
+products), generate their sitemap entries from your data layer separately
+and merge, or extend this script to read a static params file.
+
+## Example output
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url>
+    <loc>https://example.com/en/about</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://example.com/en/about"/>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://example.com/ko/about"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://example.com/en/about"/>
+  </url>
+</urlset>
+```
+
+## License
+
+MIT

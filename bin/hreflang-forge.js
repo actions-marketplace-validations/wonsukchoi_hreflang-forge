@@ -1,0 +1,412 @@
+#!/usr/bin/env node
+'use strict';
+
+/**
+ * hreflang-forge — scan a Next.js project (Pages or App Router), detect
+ * routes + i18n locales, generate an XML sitemap with hreflang alternates.
+ * Zero dependencies. Node.js >= 14.
+ */
+
+const fs = require('fs');
+const path = require('path');
+
+const PAGE_FILE_RE = /^page\.(js|jsx|ts|tsx)$/;
+const ROUTE_FILE_RE = /^(index)?\.(js|jsx|ts|tsx)$/;
+const IGNORED_PAGE_FILES = new Set(['_app', '_document', '_error', '_middleware']);
+
+// ---------- CLI ----------
+
+function parseArgs(argv) {
+  const args = {
+    dir: process.cwd(),
+    out: 'public/sitemap.xml',
+    baseUrl: null,
+    dryRun: false,
+    defaultLocalePrefix: false,
+    help: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    switch (a) {
+      case '--dry-run':
+        args.dryRun = true;
+        break;
+      case '--dir':
+        args.dir = path.resolve(argv[++i]);
+        break;
+      case '--out':
+        args.out = argv[++i];
+        break;
+      case '--base-url':
+        args.baseUrl = argv[++i];
+        break;
+      case '--default-locale-prefix':
+        args.defaultLocalePrefix = true;
+        break;
+      case '-h':
+      case '--help':
+        args.help = true;
+        break;
+      default:
+        if (a.startsWith('--base-url=')) args.baseUrl = a.slice('--base-url='.length);
+        else if (a.startsWith('--out=')) args.out = a.slice('--out='.length);
+        else if (a.startsWith('--dir=')) args.dir = path.resolve(a.slice('--dir='.length));
+    }
+  }
+  return args;
+}
+
+function printHelp() {
+  console.log(`hreflang-forge — generate an i18n-aware sitemap.xml for Next.js
+
+Usage:
+  hreflang-forge --base-url https://example.com [options]
+
+Options:
+  --base-url <url>          Site base URL (required)
+  --dir <path>              Project root (default: cwd)
+  --out <path>              Output file, relative to --dir (default: public/sitemap.xml)
+  --dry-run                 Print XML to stdout, don't write a file
+  --default-locale-prefix   Assume defaultLocale is also prefixed in URLs (default: not prefixed)
+  -h, --help                Show this help
+`);
+}
+
+// ---------- Router detection ----------
+
+function findRouterRoot(dir) {
+  const candidates = [
+    ['app', path.join(dir, 'app')],
+    ['app', path.join(dir, 'src', 'app')],
+    ['pages', path.join(dir, 'pages')],
+    ['pages', path.join(dir, 'src', 'pages')],
+  ];
+  const found = [];
+  for (const [type, p] of candidates) {
+    if (fs.existsSync(p) && fs.statSync(p).isDirectory()) found.push({ type, root: p });
+  }
+  return found;
+}
+
+// ---------- App Router scan ----------
+
+function scanAppRouter(root) {
+  const routes = [];
+
+  function walk(dir, segments) {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    const hasPage = entries.some((e) => e.isFile() && PAGE_FILE_RE.test(e.name));
+    if (hasPage) {
+      routes.push(buildAppRoute(segments));
+    }
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const name = entry.name;
+      // parallel route slots (@slot) and private folders (_lib) aren't routable
+      if (name.startsWith('@') || name.startsWith('_')) continue;
+      if (name === 'api') continue; // API routes aren't pages
+
+      let nextSegments = segments;
+      if (name.startsWith('(') && name.endsWith(')')) {
+        // route group — doesn't add a URL segment
+        nextSegments = segments;
+      } else {
+        nextSegments = segments.concat(name);
+      }
+      walk(path.join(dir, name), nextSegments);
+    }
+  }
+
+  function buildAppRoute(segments) {
+    const isDynamic = segments.some((s) => s.startsWith('['));
+    const urlPath = '/' + segments.join('/');
+    return {
+      path: urlPath === '/' ? '/' : urlPath,
+      segments,
+      dynamic: isDynamic,
+    };
+  }
+
+  walk(root, []);
+  return routes;
+}
+
+// ---------- Pages Router scan ----------
+
+function scanPagesRouter(root) {
+  const routes = [];
+
+  function walk(dir, segments) {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        if (entry.name === 'api') continue;
+        if (entry.name.startsWith('_')) continue;
+        walk(path.join(dir, entry.name), segments.concat(entry.name));
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const m = entry.name.match(/^(.*)\.(js|jsx|ts|tsx)$/);
+      if (!m) continue;
+      const base = m[1];
+      if (IGNORED_PAGE_FILES.has(base)) continue;
+      if (base.startsWith('_')) continue; // _app, _document, _error, _middleware etc.
+
+      let segs = segments;
+      if (base !== 'index') segs = segments.concat(base);
+      const urlPath = '/' + segs.join('/');
+      const isDynamic = segs.some((s) => s.startsWith('['));
+      routes.push({
+        path: urlPath === '/' ? '/' : urlPath,
+        segments: segs,
+        dynamic: isDynamic,
+      });
+    }
+  }
+
+  walk(root, []);
+  return routes;
+}
+
+// ---------- i18n locale detection ----------
+
+function detectLocales(dir) {
+  // 1. Legacy Pages Router i18n block in next.config.{js,mjs,ts,cjs}
+  const configNames = ['next.config.js', 'next.config.mjs', 'next.config.ts', 'next.config.cjs'];
+  for (const name of configNames) {
+    const p = path.join(dir, name);
+    if (!fs.existsSync(p)) continue;
+    const src = fs.readFileSync(p, 'utf8');
+    const i18nBlockMatch = src.match(/i18n\s*:\s*\{([\s\S]*?)\}/);
+    if (i18nBlockMatch) {
+      const block = i18nBlockMatch[1];
+      const localesMatch = block.match(/locales\s*:\s*\[([^\]]*)\]/);
+      const defaultMatch = block.match(/defaultLocale\s*:\s*['"]([^'"]+)['"]/);
+      if (localesMatch) {
+        const locales = extractStringList(localesMatch[1]);
+        const defaultLocale = defaultMatch ? defaultMatch[1] : locales[0];
+        return { locales, defaultLocale, source: name };
+      }
+    }
+  }
+
+  // 2. next-intl / custom i18n config files with a `locales` array
+  const i18nConfigNames = [
+    'i18n.ts', 'i18n.js', 'i18n/config.ts', 'i18n/config.js',
+    'src/i18n.ts', 'src/i18n.js', 'src/i18n/config.ts', 'src/i18n/config.js',
+    'config/i18n.ts', 'config/i18n.js',
+  ];
+  for (const rel of i18nConfigNames) {
+    const p = path.join(dir, rel);
+    if (!fs.existsSync(p)) continue;
+    const src = fs.readFileSync(p, 'utf8');
+    const localesMatch = src.match(/locales\s*[:=]\s*\[([^\]]*)\]/);
+    if (localesMatch) {
+      const locales = extractStringList(localesMatch[1]);
+      const defaultMatch = src.match(/defaultLocale\s*[:=]\s*['"]([^'"]+)['"]/);
+      const defaultLocale = defaultMatch ? defaultMatch[1] : locales[0];
+      return { locales, defaultLocale, source: rel };
+    }
+  }
+
+  // 3. messages/ or locales/ directory with one subfolder or file per locale
+  for (const rel of ['messages', 'locales', 'src/messages', 'src/locales']) {
+    const p = path.join(dir, rel);
+    if (!fs.existsSync(p) || !fs.statSync(p).isDirectory()) continue;
+    const entries = fs.readdirSync(p, { withFileTypes: true });
+    const locales = entries
+      .map((e) => (e.isDirectory() ? e.name : path.basename(e.name, path.extname(e.name))))
+      .filter((n) => /^[a-z]{2}(-[A-Z]{2})?$/.test(n));
+    if (locales.length) {
+      return { locales: [...new Set(locales)], defaultLocale: locales[0], source: rel };
+    }
+  }
+
+  return null;
+}
+
+function extractStringList(raw) {
+  return raw
+    .split(',')
+    .map((s) => s.trim().replace(/^['"]|['"]$/g, ''))
+    .filter(Boolean);
+}
+
+// ---------- Route -> URL expansion ----------
+
+function localizeAppRoute(route, locales, defaultLocale, useLocalePrefixSegment) {
+  // If the app router already encodes locale via a [locale] top-level segment,
+  // substitute it per-locale instead of prefixing the URL.
+  if (useLocalePrefixSegment) {
+    return locales.map((locale) => {
+      const segs = route.segments.map((s) => (s === '[locale]' ? locale : s));
+      const stillDynamic = segs.some((s) => s.startsWith('['));
+      const urlPath = '/' + segs.join('/');
+      return {
+        locale,
+        path: urlPath === '/' ? '/' : urlPath,
+        dynamic: stillDynamic,
+      };
+    });
+  }
+  return null;
+}
+
+function buildUrlEntries(routes, i18n, opts) {
+  const entries = [];
+
+  const usesLocaleSegment =
+    i18n && routes.some((r) => r.segments[0] === '[locale]');
+
+  for (const route of routes) {
+    if (!i18n) {
+      entries.push({ path: route.path, alternates: null });
+      continue;
+    }
+
+    if (usesLocaleSegment && route.segments[0] === '[locale]') {
+      const perLocale = localizeAppRoute(route, i18n.locales, i18n.defaultLocale, true);
+      const group = perLocale.filter((p) => !p.dynamic);
+      for (const p of group) {
+        entries.push({
+          path: p.path,
+          locale: p.locale,
+          alternates: group,
+        });
+      }
+      continue;
+    }
+
+    // Prefix-based locale routing (Pages Router legacy i18n, or app router
+    // without an explicit [locale] segment — assume path-prefix convention).
+    const group = i18n.locales.map((locale) => {
+      const prefix = locale === i18n.defaultLocale && !opts.defaultLocalePrefix ? '' : `/${locale}`;
+      const suffix = route.path === '/' ? '' : route.path;
+      return { locale, path: (prefix + suffix) || '/' };
+    });
+    for (const g of group) {
+      entries.push({ path: g.path, locale: g.locale, alternates: group });
+    }
+  }
+
+  return entries;
+}
+
+// ---------- XML generation ----------
+
+function escapeXml(s) {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function buildSitemapXml(entries, baseUrl) {
+  const base = baseUrl.replace(/\/$/, '');
+  const lines = [];
+  lines.push('<?xml version="1.0" encoding="UTF-8"?>');
+  lines.push('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"');
+  lines.push('        xmlns:xhtml="http://www.w3.org/1999/xhtml">');
+
+  for (const entry of entries) {
+    const loc = escapeXml(base + entry.path);
+    lines.push('  <url>');
+    lines.push(`    <loc>${loc}</loc>`);
+    if (entry.alternates) {
+      for (const alt of entry.alternates) {
+        lines.push(
+          `    <xhtml:link rel="alternate" hreflang="${escapeXml(alt.locale)}" href="${escapeXml(base + alt.path)}"/>`
+        );
+      }
+      // x-default points at the default locale entry
+      lines.push(`    <xhtml:link rel="alternate" hreflang="x-default" href="${escapeXml(base + entry.alternates[0].path)}"/>`);
+    }
+    lines.push('  </url>');
+  }
+
+  lines.push('</urlset>');
+  return lines.join('\n') + '\n';
+}
+
+// ---------- Main ----------
+
+function main() {
+  const args = parseArgs(process.argv.slice(2));
+
+  if (args.help) {
+    printHelp();
+    return;
+  }
+
+  if (!args.baseUrl) {
+    console.error('Error: --base-url is required (e.g. --base-url https://example.com)');
+    process.exit(1);
+  }
+
+  const routerDirs = findRouterRoot(args.dir);
+  if (routerDirs.length === 0) {
+    console.error(`Error: no "app" or "pages" directory found under ${args.dir}`);
+    process.exit(1);
+  }
+
+  let routes = [];
+  let skippedDynamic = 0;
+
+  for (const { type, root } of routerDirs) {
+    const found = type === 'app' ? scanAppRouter(root) : scanPagesRouter(root);
+    routes = routes.concat(found);
+  }
+
+  // dedupe by path (app + pages could both exist during migration)
+  const seen = new Set();
+  routes = routes.filter((r) => {
+    if (seen.has(r.path)) return false;
+    seen.add(r.path);
+    return true;
+  });
+
+  const i18n = detectLocales(args.dir);
+
+  const staticRoutes = routes.filter((r) => {
+    const isLocaleShell = i18n && r.segments[0] === '[locale]';
+    const dynamicSegments = isLocaleShell ? r.segments.slice(1) : r.segments;
+    return !dynamicSegments.some((s) => s.startsWith('['));
+  });
+  skippedDynamic = routes.length - staticRoutes.length;
+
+  const entries = buildUrlEntries(staticRoutes, i18n, { defaultLocalePrefix: args.defaultLocalePrefix });
+
+  const xml = buildSitemapXml(entries, args.baseUrl);
+
+  console.error(`Router(s): ${routerDirs.map((r) => r.type).join(', ')}`);
+  console.error(`Routes found: ${routes.length} (static: ${staticRoutes.length}, dynamic skipped: ${skippedDynamic})`);
+  console.error(i18n ? `Locales: ${i18n.locales.join(', ')} (from ${i18n.source})` : 'Locales: none detected (single-language sitemap)');
+  console.error(`URLs generated: ${entries.length}`);
+
+  if (args.dryRun) {
+    console.log(xml);
+    return;
+  }
+
+  const outPath = path.isAbsolute(args.out) ? args.out : path.join(args.dir, args.out);
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  fs.writeFileSync(outPath, xml, 'utf8');
+  console.error(`Written to ${outPath}`);
+}
+
+main();
