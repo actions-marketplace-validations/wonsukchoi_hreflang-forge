@@ -267,11 +267,17 @@ function detectLocales(dir) {
     }
   }
 
-  // 2. next-intl / custom i18n config files with a `locales` array
+  // 2. next-intl / custom i18n config files with a `locales` array —
+  // covers next-intl's `i18n.ts` config, the newer `routing.ts` /
+  // `defineRouting()` convention, and locales declared straight in
+  // `middleware.ts` (createMiddleware({ locales: [...] })).
   const i18nConfigNames = [
     'i18n.ts', 'i18n.js', 'i18n/config.ts', 'i18n/config.js',
     'src/i18n.ts', 'src/i18n.js', 'src/i18n/config.ts', 'src/i18n/config.js',
     'config/i18n.ts', 'config/i18n.js',
+    'routing.ts', 'routing.js', 'src/routing.ts', 'src/routing.js',
+    'i18n/routing.ts', 'i18n/routing.js', 'src/i18n/routing.ts', 'src/i18n/routing.js',
+    'middleware.ts', 'middleware.js', 'src/middleware.ts', 'src/middleware.js',
   ];
   for (const rel of i18nConfigNames) {
     const p = path.join(dir, rel);

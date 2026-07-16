@@ -50,8 +50,8 @@ Writes to `public/sitemap.xml` by default.
 - Pages Router: `pages/` or `src/pages/`. `_app`, `_document`, `_error`, `_middleware`, and `api/` are skipped. `index.js` maps to the parent path.
 
 **Locales**, checked in order:
-1. Legacy Pages Router `i18n: { locales: [...], defaultLocale: ... }` in `next.config.{js,mjs,ts,cjs}`.
-2. A `locales` array in a custom i18n config file (`i18n.ts`, `i18n/config.ts`, `src/i18n.ts`, etc.) — the common `next-intl` pattern.
+1. Legacy Pages Router `i18n: { locales: [...], defaultLocale: ... }` in `next.config.{js,mjs,ts,cjs}` (handles nested objects/arrays inside the block, e.g. `domains: [...]`).
+2. A `locales` array in a `next-intl`-style config file: `i18n.ts`/`i18n/config.ts`, the `routing.ts`/`defineRouting()` convention, or straight in `middleware.ts` (`createMiddleware({ locales: [...] })`) if there's no separate config file.
 3. Locale-code subfolders/files under `messages/` or `locales/`.
 
 If no locales are detected, a plain sitemap is generated with no hreflang alternates.

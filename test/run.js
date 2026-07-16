@@ -113,6 +113,14 @@ test('pages router: locales detected despite a nested `domains` array in the i18
   assert.ok(locCount(stdout, 'https://example.com/de'));
 });
 
+test('app router: locales detected from a next-intl middleware.ts (no separate i18n config file)', () => {
+  const { stdout, stderr } = run(['--dir', path.join(FIXTURES, 'app-middleware-i18n'), '--base-url', 'https://example.com', '--dry-run']);
+  assert.ok(/Locales: en, es, pt \(from middleware\.ts\)/.test(stderr));
+  assert.ok(locCount(stdout, 'https://example.com/'));
+  assert.ok(locCount(stdout, 'https://example.com/es'));
+  assert.ok(locCount(stdout, 'https://example.com/pt'));
+});
+
 // ---------- No i18n ----------
 
 test('single-locale project: no hreflang, no locale prefix', () => {
